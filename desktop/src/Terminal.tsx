@@ -97,6 +97,7 @@ export function TerminalView({
   // ── In-terminal find (Ctrl+F / 🔍 button) ──────────────────────────────
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const [inputWarning,setInputWarning]=useState(false);
   const [outputLimited, setOutputLimited] = useState(false);
   const [recordingWarning, setRecordingWarning] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -826,7 +827,7 @@ export function TerminalView({
     const esc = (s: string) =>
       s.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\x1b/g, "\\e");
     const send = (s: string) => {
-      if (s) sshSend(sessionId, new TextEncoder().encode(s)).catch(console.error);
+      if(s)sshSend(sessionId,new TextEncoder().encode(s)).catch(()=>{if(!closedRef.current)setInputWarning(true);});
     };
     // Диагностика ввода — ПАССИВНАЯ, на всех системах. Ничего не блокирует.
     // Повод: на Linux кириллица уходит нарастающим хвостом ("выыкыклыключ"),
@@ -1127,8 +1128,8 @@ export function TerminalView({
       className="relative w-full h-full"
       style={{ display: visible ? "block" : "none", minHeight: 0 }}
     >
-      {(outputLimited || recordingWarning) && <div role="status" className="absolute top-0 right-1 z-30 rounded bg-amber-950 text-amber-100 px-2 py-1 text-xs">
-        {recordingWarning ? t("terminal.recording_overloaded") : t("terminal.output_limited")}
+      {(outputLimited || recordingWarning || inputWarning) && <div role="status" className="absolute top-0 right-1 z-30 rounded bg-amber-950 text-amber-100 px-2 py-1 text-xs">
+        {inputWarning?t("terminal.input_overloaded"):recordingWarning ? t("terminal.recording_overloaded") : t("terminal.output_limited")}
         <button className="ml-2 underline" onClick={() => sshSend(sessionId,new Uint8Array([3])).catch(console.error)}>Ctrl+C</button>
         <button className="ml-2 underline" onClick={() => sshDisconnect(sessionId).catch(console.error)}>{t("terminal.force_disconnect")}</button>
       </div>}

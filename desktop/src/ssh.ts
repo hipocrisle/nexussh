@@ -2,6 +2,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "./i18n";
+import { TerminalInputQueue } from "./terminalInputQueue";
+const inputQueues=new Map<string,TerminalInputQueue>();
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type { VpnNode } from "./vpn";
 import { vaultGet, hostKeyDataKey } from "./vault";
@@ -188,10 +190,11 @@ export async function tcpPing(
   return invoke<number>("tcp_ping", { host, port, timeoutMs });
 }
 
-export async function sshSend(sessionId: string, data: Uint8Array): Promise<void> {
-  for(let offset=0;offset<data.length;offset+=8192){
-    await invoke("ssh_send",{sessionId,data:Array.from(data.subarray(offset,offset+8192))});
-  }
+export async function sshSend(sessionId:string,data:Uint8Array):Promise<void>{
+  if(data.length===1 && data[0]===3){inputQueues.get(sessionId)?.cancel();await invoke("ssh_send",{sessionId,data:[3]});return;}
+  let queue=inputQueues.get(sessionId);
+  if(!queue){queue=new TerminalInputQueue(bytes=>invoke("ssh_send",{sessionId,data:Array.from(bytes)}));inputQueues.set(sessionId,queue);}
+  for(let offset=0;offset<data.length;offset+=8192)await queue.enqueue(data.subarray(offset,offset+8192));
 }
 
 export async function sshResize(
@@ -203,6 +206,7 @@ export async function sshResize(
 }
 
 export async function sshDisconnect(sessionId: string): Promise<void> {
+  inputQueues.get(sessionId)?.stop();inputQueues.delete(sessionId);
   await invoke("ssh_disconnect", { sessionId });
 }
 

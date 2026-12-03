@@ -3,10 +3,16 @@ on:
   push:
     branches: [fix/ssh-output-backpressure]
   workflow_dispatch:
+    inputs:
+      checks:
+        type: choice
+        options: [all, transport, frontend, native-gui, application]
+        default: all
 permissions:
   contents: read
 jobs:
   application:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'application'
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +46,7 @@ jobs:
       - name: Compile real application library
         run: cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml --lib
   frontend:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'frontend'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -60,6 +67,7 @@ jobs:
           path: frontend-stress.json
 
   transport:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'transport'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -70,6 +78,7 @@ jobs:
           cp desktop/src-tauri/Cargo.lock tests/ssh_output_harness/Cargo.lock
           timeout --kill-after=5s 900s cargo test --manifest-path tests/ssh_output_harness/Cargo.toml -- --nocapture
   native-gui:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'native-gui'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:

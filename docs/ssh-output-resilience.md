@@ -69,6 +69,8 @@ An application exit can leave a recording unfinished; this must not stall exit.
 ## Measured validation
 
 Native Windows and Linux checks both passed in Actions run `47080055754`.
+They use a debug Rust app with the compiled production frontend and direct SSH;
+the compile-only Xray sidecar placeholder is never executed in these tests.
 During a real SSH output flood, another SSH connection echoed input, Ctrl+C
 reached the remote fixture, and normal terminal input worked afterwards. Closing
 a newly overloaded tab took 78 ms on Windows and 91 ms on Linux. Closing the

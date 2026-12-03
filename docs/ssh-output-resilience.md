@@ -12,7 +12,7 @@ Additionally, history recording compressed/encrypted and wrote data while
 holding a global map mutex. One slow recorder could delay other sessions and
 occupy an asynchronous runtime thread.
 
-## Candidate implementation
+## Implementation
 
 * SSH output uses a per-session byte queue capped at 1 MiB. The reader reserves
   room for a maximum packet before reading again. Nothing is discarded from the
@@ -53,14 +53,44 @@ The test workflow contains separate checks, not interchangeable evidence:
 2. A real Chromium/xterm rendering soak using a bounded synthetic transport.
 3. The same production SSH I/O loop against a loopback encrypted SSH server,
    including a full output queue, an independent connection, Ctrl+C and recovery.
-4. A native Tauri app under WebKitGTK with real SSH connections and UI actions.
+4. Native Tauri applications under WebKitGTK (Linux) and WebView2 (Windows),
+   with real SSH connections and actual tab, keyboard and window actions.
+5. Tests of the production recording methods with a deliberately full or
+   disconnected worker queue, including another independent recorder.
 
 Every stress fixture has a deadline and owned-process cleanup. No production
 server, saved credential, real host or existing user profile is used.
 
 The local PTY transport retains its legacy output path in this patch. Do not
 claim that the SSH changes also fix arbitrary local-shell output floods.
-Native Windows GUI acceptance and slow disk/recording failure injection must be
-reported separately from compilation and Linux GUI tests.
+Queue saturation tests do not simulate every filesystem or encryption failure.
+An application exit can leave a recording unfinished; this must not stall exit.
 
-Validation is in progress; this document is not a release approval.
+## Measured validation
+
+Native Windows and Linux checks both passed in Actions run `47080055754`.
+During a real SSH output flood, another SSH connection echoed input, Ctrl+C
+reached the remote fixture, and normal terminal input worked afterwards. Closing
+a newly overloaded tab took 78 ms on Windows and 91 ms on Linux. Closing the
+application during another fresh flood took 1,515 ms and 729 ms respectively.
+Owned test processes were cleaned up on both platforms.
+
+Eight one-second samples of the app and its WebView process tree stayed between
+535 and 559 MiB RSS on Windows, and 368 and 376 MiB PSS on Linux. CPU time grew by
+3.47 core-seconds over 8.19 wall-seconds on Windows and 4.31 over 8.24 on Linux.
+These are short native measurements, not a long-duration memory-leak proof;
+Windows RSS and Linux PSS are different accounting measures.
+
+A separate 120-second Chromium/xterm soak processed 80,961,536 bytes, including
+small lines, long lines, ANSI and unfinished OSC sequences. It kept the source
+queue at or below 1 MiB and allowed only one terminal write in flight. Maximum
+timer delay was 35.2 ms and reported JavaScript heap peaked at 23.1 MB. This test
+uses the production rendering pump with a bounded source fixture; it is not an
+end-to-end native SSH throughput benchmark. Bytewise UTF-8/ANSI reconstruction
+and bounded input coalescing were also checked.
+
+The encrypted loopback SSH test imports the actual production I/O loop. It
+checks a full output buffer, a second connection, Ctrl+C, recovery and
+cancellation. Each fixture has a fixed deadline and cleanup. This patch is
+prepared on a separate branch; these results do not publish an application
+update or approve an unrelated release.

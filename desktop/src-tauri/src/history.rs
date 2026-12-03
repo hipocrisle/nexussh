@@ -39,7 +39,10 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use tauri::Emitter;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 
@@ -697,6 +700,9 @@ fn count_occurrences_after(hay: &[u8], needle: &[u8], boundary: usize) -> i32 {
     n
 }
 
+#[derive(Clone)]
+struct RecorderHandle { sender:SyncSender<RecordCommand>, failed:Arc<AtomicBool> }
+enum RecordCommand { Data(Vec<u8>), Pause(bool) }
 /// One in-flight recording. Output is buffered as NDJSON event lines
 /// (`[t_seconds, "base64(bytes)"]`), flushed into encrypted+gzip chunks. Holds
 /// only the public recipient, so it keeps recording even if the vault locks.
@@ -829,7 +835,7 @@ impl Recorder {
 /// Tauri-managed map of active recordings + a cached recipient string.
 #[derive(Default)]
 pub struct HistoryState {
-    recorders: Mutex<HashMap<String, Recorder>>,
+    recorders: Mutex<HashMap<String, RecorderHandle>>,
     /// `dek.pub` contents, cached after first load (public key, not a secret).
     recipient: Mutex<Option<String>>,
 }
@@ -905,41 +911,48 @@ impl HistoryState {
             light,
             paused: false,
         };
-        self.recorders.lock().unwrap().insert(session_id, rec);
+        let (sender,receiver)=sync_channel::<RecordCommand>(32);
+        let failed=Arc::new(AtomicBool::new(false));
+        let handle=RecorderHandle{sender,failed:failed.clone()};
+        let notify=app.clone();let owner=session_id.clone();
+        std::thread::Builder::new().name("nexussh-history".into()).spawn(move||{
+            let mut rec=rec;
+            loop {
+                if failed.load(Ordering::Relaxed){rec.meta.truncated=true;break;}
+                match receiver.recv_timeout(Duration::from_millis(800)){
+                    Ok(RecordCommand::Data(bytes))=>rec.record(&bytes),
+                    Ok(RecordCommand::Pause(paused))=>rec.paused=paused,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{if rec.flush().is_err(){rec.meta.truncated=true;failed.store(true,Ordering::Relaxed);let _=notify.emit("ssh-recording-warning",serde_json::json!({"session_id":owner}));break;}}
+                }
+            }
+            if failed.load(Ordering::Relaxed){rec.meta.truncated=true;}
+            let _=rec.finalize();
+        }).map_err(HistoryError::Io)?;
+        self.recorders.lock().unwrap().insert(session_id, handle);
         Ok(())
     }
 
-    fn record(&self, session_id: &str, bytes: &[u8]) {
-        if let Some(r) = self.recorders.lock().unwrap().get_mut(session_id) {
-            r.record(bytes);
+    fn record(&self,session_id:&str,bytes:&[u8])->bool {
+        let handle=self.recorders.lock().unwrap().get(session_id).cloned();
+        let Some(h)=handle else{return false;};
+        if h.failed.load(Ordering::Relaxed){return false;}
+        for chunk in bytes.chunks(16*1024){
+            if h.sender.try_send(RecordCommand::Data(chunk.to_vec())).is_err(){return !h.failed.swap(true,Ordering::Relaxed);}
         }
+        false
     }
+    fn set_paused(&self,session_id:&str,paused:bool){
+        let handle=self.recorders.lock().unwrap().get(session_id).cloned();
+        if let Some(h)=handle{if h.sender.try_send(RecordCommand::Pause(paused)).is_err(){h.failed.store(true,Ordering::Relaxed);}}
+    }
+    fn finalize(&self,session_id:&str){
+        // Dropping the sender closes the bounded queue; the owning worker seals it.
+        self.recorders.lock().unwrap().remove(session_id);
+    }
+    /// Per-session workers flush on their own deadline, never under a global lock.
+    pub fn flush_stale(&self){}
 
-    fn set_paused(&self, session_id: &str, paused: bool) {
-        if let Some(r) = self.recorders.lock().unwrap().get_mut(session_id) {
-            r.paused = paused;
-        }
-    }
-
-    fn finalize(&self, session_id: &str) {
-        if let Some(mut r) = self.recorders.lock().unwrap().remove(session_id) {
-            let _ = r.finalize();
-        }
-    }
-
-    /// Flush recorders whose buffer has gone idle. CRITICAL: the per-`record()`
-    /// time-flush only fires when new output arrives, so a session that stops
-    /// producing output would leave its last events stuck in RAM forever (never
-    /// on disk, so history showed everything-but-the-tail). A background ticker
-    /// calls this every second so idle buffers reach disk within ~1s.
-    pub fn flush_stale(&self) {
-        let mut map = self.recorders.lock().unwrap();
-        for r in map.values_mut() {
-            if !r.buf.is_empty() && r.last_flush.elapsed() >= Duration::from_millis(800) {
-                let _ = r.flush();
-            }
-        }
-    }
 }
 
 /// Begin recording from the BACKEND connect path (before the output loop spawns)
@@ -965,7 +978,7 @@ pub fn start_recording(
 /// if this session is being recorded, otherwise a cheap no-op. Never blocks on
 /// the vault (recipient-only).
 pub fn record_output(app: &AppHandle, session_id: &str, bytes: &[u8]) {
-    app.state::<HistoryState>().record(session_id, bytes);
+    if app.state::<HistoryState>().record(session_id,bytes){let _=app.emit("ssh-recording-warning",serde_json::json!({"session_id":session_id}));}
 }
 
 /// Called when the ssh session ends — flush + write the final metadata.

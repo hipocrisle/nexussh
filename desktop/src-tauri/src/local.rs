@@ -204,7 +204,7 @@ pub async fn local_connect<R: Runtime>(
     // нет и дело в доставке до окна.
     let запуск = format!("\u{1b}[2m[{shell}]\u{1b}[0m\r\n").into_bytes();
     let gate = Arc::new(Mutex::new(OutputGate::Buffering(vec![запуск])));
-    let (tx, mut rx) = mpsc::unbounded_channel::<SessionCommand>();
+    let (tx, mut rx) = mpsc::channel::<SessionCommand>(64);
     state.register(session_id.clone(), tx, gate.clone()).await;
 
     // ── вывод оболочки → в окно ──
@@ -266,6 +266,7 @@ pub async fn local_connect<R: Runtime>(
                         }
                         v.push(bytes);
                     }
+                    OutputGate::Pull(_) => unreachable!("local shell uses legacy output"),
                     OutputGate::Ready => {
                         drop(g);
                         if отправлено <= 3 {
@@ -391,7 +392,7 @@ async fn elevated_connect<R: Runtime>(
     // нет и дело в доставке до окна.
     let запуск = format!("\u{1b}[2m[{shell}]\u{1b}[0m\r\n").into_bytes();
     let gate = Arc::new(Mutex::new(OutputGate::Buffering(vec![запуск])));
-    let (tx, mut rx) = mpsc::unbounded_channel::<SessionCommand>();
+    let (tx, mut rx) = mpsc::channel::<SessionCommand>(64);
     state.register(session_id.clone(), tx, gate.clone()).await;
 
     // вывод повышенной оболочки → в окно
@@ -409,7 +410,8 @@ async fn elevated_connect<R: Runtime>(
                         let mut g = gate.lock().await;
                         match &mut *g {
                             OutputGate::Buffering(v) => v.push(bytes),
-                            OutputGate::Ready => {
+                            OutputGate::Pull(_) => unreachable!("local shell uses legacy output"),
+                    OutputGate::Ready => {
                                 drop(g);
                                 let _ = app.emit(
                                     "ssh-data",

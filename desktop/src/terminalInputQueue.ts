@@ -2,6 +2,7 @@
 export class TerminalInputQueue {
   private queue: {data:Uint8Array;resolve:()=>void;reject:(e:Error)=>void}[]=[];
   private size=0;
+  generation=0;
   private busy=false;
   private stopped=false;
   private timer:ReturnType<typeof setTimeout>|undefined;
@@ -11,7 +12,7 @@ export class TerminalInputQueue {
     return new Promise((resolve,reject)=>{this.queue.push({data:data.slice(),resolve,reject});this.size+=data.length;this.schedule();});
   }
   stop(){this.stopped=true;this.cancel();}
-  cancel(){clearTimeout(this.timer);for(const q of this.queue)q.reject(new Error('Terminal input cancelled'));this.queue=[];this.size=0;}
+  cancel(){this.generation++;clearTimeout(this.timer);for(const q of this.queue)q.reject(new Error('Terminal input cancelled'));this.queue=[];this.size=0;}
   private schedule(){if(!this.busy&&!this.stopped){clearTimeout(this.timer);this.timer=setTimeout(()=>{void this.flush();},2);}}
   private async flush(){
     if(this.busy||this.stopped||!this.queue.length)return;

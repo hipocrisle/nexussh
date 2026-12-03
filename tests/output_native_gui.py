@@ -64,7 +64,7 @@ def screen(driver,id):
 
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
- field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1:'+str(port));field.send_keys(Keys.ENTER)
+ field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1');port_field=wait_element(driver,'input[inputmode="numeric"]');port_field.send_keys(Keys.CONTROL,'a');port_field.send_keys(str(port));field.send_keys(Keys.ENTER)
  login=wait_element(driver,'input[placeholder="Логин"],input[placeholder="Login"],input[placeholder="Username"]');login.send_keys(name)
  password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
  # First connection follows the application's real TOFU confirmation.

@@ -1,5 +1,5 @@
 """Disposable Linux runner only: real app + real SSH + actual terminal UI."""
-import json,os,pathlib,socket,subprocess,threading,time,signal
+import json,os,pathlib,socket,subprocess,threading,time,signal,sys
 import paramiko,psutil
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -54,7 +54,7 @@ def accept():
 threading.Thread(target=accept,daemon=True).start()
 
 def launch(cmd,cwd=None):
- p=subprocess.Popen(cmd,cwd=cwd,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT,start_new_session=True);children.append(p);return p
+ p=subprocess.Popen(cmd,cwd=cwd,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));children.append(p);return p
 
 def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
@@ -85,7 +85,7 @@ try:
  launch(['npm','run','dev','--','--host','127.0.0.1'],ROOT/'desktop')
  launch(['tauri-driver','--port','4444'])
  time.sleep(3)
- options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str(ROOT/'desktop/src-tauri/target/debug/nexussh')});options.set_capability('browserName','wry')
+ options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str(ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')
  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
@@ -136,7 +136,7 @@ try:
  for parent in children:
   try:processes+=psutil.Process(parent.pid).children(recursive=True)
   except psutil.Error:pass
- apps=[p for p in processes if p.name()=='nexussh'];assert apps
+ apps=[p for p in processes if p.name().lower() in ('nexussh','nexussh.exe')];assert apps
  began=time.monotonic()
  driver.execute_script("void window.__TAURI_INTERNALS__.invoke('plugin:window|close',{label:'main'})")
  time.sleep(.5)
@@ -166,8 +166,15 @@ finally:
   try:driver.quit()
   except Exception:pass
  for p in reversed(children):
-  try:os.killpg(p.pid,signal.SIGTERM)
-  except ProcessLookupError:pass
-  try:p.wait(timeout=3)
-  except subprocess.TimeoutExpired:os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=3)
+  try:
+   owned=psutil.Process(p.pid).children(recursive=True)+[psutil.Process(p.pid)]
+   for process in reversed(owned):
+    try:process.terminate()
+    except psutil.NoSuchProcess:pass
+   _,alive=psutil.wait_procs(owned,timeout=3)
+   for process in alive:
+    try:process.kill()
+    except psutil.NoSuchProcess:pass
+   psutil.wait_procs(alive,timeout=3)
+  except psutil.NoSuchProcess:pass
  for t in threads:t.join(timeout=.2)

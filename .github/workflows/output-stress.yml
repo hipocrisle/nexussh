@@ -79,7 +79,11 @@ jobs:
           timeout --kill-after=5s 900s cargo test --manifest-path tests/ssh_output_harness/Cargo.toml -- --nocapture
   native-gui:
     if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'native-gui'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -87,25 +91,49 @@ jobs:
         with:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config webkit2gtk-driver xvfb openbox
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config webkit2gtk-driver xvfb openbox
       - run: npm ci && npm run build
         working-directory: desktop
       - name: Compile disposable test app, never run dummy sidecar
+        shell: bash
         run: |
           mkdir -p desktop/src-tauri/binaries
-          printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-x86_64-unknown-linux-gnu
+          if [ '${{ runner.os }}' = 'Windows' ]; then target=x86_64-pc-windows-msvc.exe; else target=x86_64-unknown-linux-gnu; fi
+          printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-$target
           cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --bin nexussh
           cargo install tauri-driver --locked
-      - run: python3 -m pip install selenium paramiko psutil
+      - name: Match Windows WebView2 driver without modifying the runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $wv = Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' | Sort-Object {[version]$_.VersionInfo.ProductVersion} -Descending | Select-Object -First 1
+          if (!$wv) { throw 'Installed WebView2 runtime not found' }
+          $version = $wv.VersionInfo.ProductVersion
+          $target = Join-Path $env:RUNNER_TEMP 'owned-edge-driver'
+          New-Item -ItemType Directory -Force $target | Out-Null
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile "$target/driver.zip"
+          Expand-Archive "$target/driver.zip" -DestinationPath $target
+          $target | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: python -m pip install selenium paramiko psutil
       - name: Real native application and local SSH fixture
+        if: runner.os == 'Linux'
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a bash -c 'openbox >/dev/null 2>&1 & timeout --kill-after=5s 120s python3 tests/output_native_gui.py > native-output.json'
+      - name: Real Windows native application and local SSH fixture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process python -ArgumentList @('tests/output_native_gui.py') -RedirectStandardOutput 'native-output.json' -RedirectStandardError 'native-errors.log' -PassThru -NoNewWindow
+          if (!$p.WaitForExit(120000)) { taskkill /PID $p.Id /T /F; throw 'Owned native test exceeded deadline' }
+          if ($p.ExitCode -ne 0) { Get-Content native-errors.log; throw 'Native Windows acceptance failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: output-native-gui
+          name: output-native-gui-${{ matrix.os }}
           path: |
             native-output.json
             native-output-receipt.json
+            native-errors.log

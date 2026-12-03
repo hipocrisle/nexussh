@@ -101,3 +101,9 @@ checks a full output buffer, a second connection, Ctrl+C, recovery and
 cancellation. Each fixture has a fixed deadline and cleanup. This patch is
 prepared on a separate branch; these results do not publish an application
 update or approve an unrelated release.
+
+## Release
+
+Scheduled for `3.2.0-beta.2`: bounded SSH output, independent controls and
+per-session recording workers. This does not resolve the separate Cisco
+connection diagnostic or change the local PTY output path.

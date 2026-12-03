@@ -91,7 +91,7 @@ def connect(driver,name):
 
 driver=None
 try:
- launch(['npm','run','dev','--','--host','127.0.0.1'],ROOT/'desktop')
+ launch(['npm','run','preview','--','--host','127.0.0.1','--port','1420','--strictPort'],ROOT/'desktop')
  launch(['tauri-driver','--port','4444'])
  time.sleep(3)
  options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str((ROOT/'.native-owned'/('nexussh.exe' if sys.platform=='win32' else 'nexussh')) if (ROOT/'.native-owned').exists() else ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')

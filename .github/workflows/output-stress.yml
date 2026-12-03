@@ -173,3 +173,4 @@ jobs:
             native-errors.log
             native-driver.log
             native-vite.log
+            native-app.log

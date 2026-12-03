@@ -1,5 +1,6 @@
 """Disposable Linux runner only: real app + real SSH + actual terminal UI."""
-import json,os,pathlib,socket,subprocess,threading,time,signal,sys
+import json,os,pathlib,socket,subprocess,threading,time,signal,sys,shutil,urllib.request
+from selenium.webdriver.common.action_chains import ActionChains
 import paramiko,psutil
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -61,7 +62,7 @@ threading.Thread(target=accept,daemon=True).start()
 
 def launch(cmd,cwd=None):
  if sys.platform=='win32' and cmd[0]=='npm':cmd=[os.environ.get('COMSPEC','cmd.exe'),'/d','/c',*cmd]
- log=open('native-'+('driver' if 'tauri-driver' in str(cmd[0]) else 'vite')+'.log','wb');p=subprocess.Popen(cmd,cwd=cwd,stdout=log,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));log.close();children.append(p);return p
+ label='driver' if 'tauri-driver' in str(cmd[0]) else 'vite' if 'npm' in cmd else 'app';log=open('native-'+label+'.log','wb');p=subprocess.Popen(cmd,cwd=cwd,stdout=log,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));log.close();children.append(p);return p
 
 def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
@@ -89,22 +90,40 @@ def connect(driver,name):
   time.sleep(.2)
  raise AssertionError('Native SSH terminal did not receive READY')
 
-driver=None
+driver=None;policy=None;edge_service=None
 try:
  launch(['npm','run','preview','--','--host','127.0.0.1','--port','1420','--strictPort'],ROOT/'desktop')
- launch(['tauri-driver','--port','4444'])
- time.sleep(3)
- options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str((ROOT/'.native-owned'/('nexussh.exe' if sys.platform=='win32' else 'nexussh')) if (ROOT/'.native-owned').exists() else ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')
- driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
+ suffix='.exe' if sys.platform=='win32' else ''
+ executable=(ROOT/'.native-owned'/('nexussh'+suffix)) if (ROOT/'.native-owned').exists() else ROOT/('desktop/src-tauri/target/debug/nexussh'+suffix)
+ if sys.platform=='win32':
+  from windows_owned_inspector import OwnedInspectorPolicy,windows_token_elevated
+  from selenium.webdriver.edge.service import Service
+  reserve=socket.socket();reserve.bind(('127.0.0.1',0));inspector=reserve.getsockname()[1];reserve.close()
+  policy=OwnedInspectorPolicy(executable.name,inspector,windows_token_elevated());policy.apply()
+  launch([str(executable)])
+  opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));deadline=time.monotonic()+20
+  while True:
+   try:
+    with opener.open('http://127.0.0.1:'+str(inspector)+'/json/version',timeout=1) as response:json.load(response)
+    break
+   except Exception:
+    if time.monotonic()>deadline:raise
+    time.sleep(.2)
+  options=webdriver.EdgeOptions();options.use_webview=True;options.debugger_address='127.0.0.1:'+str(inspector)
+  edge_service=Service(executable_path=shutil.which('msedgedriver'));driver=webdriver.Edge(service=edge_service,options=options)
+ else:
+  launch(['tauri-driver','--port','4444']);time.sleep(3)
+  options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str(executable)});options.set_capability('browserName','wry')
+  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
  driver.command_executor._client_config.timeout=5
  driver.set_script_timeout(3)
- driver.set_window_rect(width=1280,height=900)
+ if sys.platform!='win32':driver.set_window_rect(width=1280,height=900)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
  flood_id=connect(driver,'flood');time.sleep(2)
  quiet_id=connect(driver,'quiet');report['real_ssh']=len(connections)>=2
  assert quiet_id!=flood_id
- wait_element(driver,'.xterm-helper-textarea').send_keys('healthy-probe'+Keys.ENTER)
+ wait_element(driver,'.xterm-screen').click();ActionChains(driver).send_keys('healthy-probe',Keys.ENTER).perform()
  WebDriverWait(driver,3).until(lambda d:'healthy-probe' in screen(d,quiet_id))
  report['healthy_session_echo']=True
  report['memory_samples']=[]
@@ -135,11 +154,11 @@ try:
  report['control_roundtrip_ms']=round((time.monotonic()-began)*1000);assert result and report['control_roundtrip_ms']<1500
  # Switch back to first tab using actual app hotkeys, then interrupt the real PTY stream.
  driver.find_elements(By.CSS_SELECTOR,'button[data-tab-id]')[0].click()
- textarea=wait_element(driver,'.xterm-helper-textarea');textarea.send_keys(Keys.CONTROL,'c',Keys.NULL)
+ wait_element(driver,'.xterm-screen').click();ActionChains(driver).key_down(Keys.CONTROL).send_keys('c').key_up(Keys.CONTROL).perform()
  assert interrupted.wait(3),'actual Ctrl+C did not reach SSH server'
  report['ctrl_c_delivered']=True
  # Resume normal command input after the flow subsides.
- textarea.send_keys('echo-probe'+Keys.ENTER);time.sleep(2)
+ ActionChains(driver).send_keys('echo-probe',Keys.ENTER).perform();time.sleep(2)
  WebDriverWait(driver,8).until(lambda d:'echo-probe' in screen(d,flood_id))
  report['post_interrupt_echo_verified']=True
  # A fresh flood is closed while it is actually producing output.
@@ -198,6 +217,9 @@ finally:
    psutil.wait_procs(alive,timeout=3)
   except psutil.NoSuchProcess:pass
  for t in threads:t.join(timeout=.2)
+ if edge_service:edge_service.stop()
+ if policy:
+  policy.restore();report['inspector_policy_restored']=not policy.applied
  report['remote_events']=events[-64:]
  report['cleanup_completed']=all(p.poll() is not None for p in children)
  report['passed']=report['passed'] and report['cleanup_completed']

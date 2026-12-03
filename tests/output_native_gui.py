@@ -60,6 +60,7 @@ def accept():
 threading.Thread(target=accept,daemon=True).start()
 
 def launch(cmd,cwd=None):
+ if sys.platform=='win32' and cmd[0]=='npm':cmd=[os.environ.get('COMSPEC','cmd.exe'),'/d','/c',*cmd]
  log=open('native-'+('driver' if 'tauri-driver' in str(cmd[0]) else 'vite')+'.log','wb');p=subprocess.Popen(cmd,cwd=cwd,stdout=log,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));log.close();children.append(p);return p
 
 def wait_element(driver,css,timeout=12):
@@ -97,6 +98,7 @@ try:
  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
  driver.command_executor._client_config.timeout=5
  driver.set_script_timeout(3)
+ driver.set_window_rect(width=1280,height=900)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
  flood_id=connect(driver,'flood');time.sleep(2)

@@ -2,6 +2,8 @@
 import json,pathlib,subprocess,time,urllib.request,os,signal
 from playwright.sync_api import sync_playwright
 root=pathlib.Path(__file__).resolve().parents[1]
+def deadline_signal(*_):raise TimeoutError('Owned fixture deadline reached')
+signal.signal(signal.SIGTERM,deadline_signal)
 fixture=root/'desktop/.output-stress.html'
 fixture.write_text('''<!doctype html><link rel="stylesheet" href="/node_modules/@xterm/xterm/css/xterm.css"><button id="switch">Switch tab</button><button id="interrupt">Ctrl+C</button><button id="close">Close overloaded tab</button><div id="one" style="width:900px;height:400px"></div><div id="two" style="width:900px;height:200px"></div><script type="module">
 import {Terminal} from '@xterm/xterm';

@@ -6,6 +6,8 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+def deadline_signal(*_):raise TimeoutError('Owned fixture deadline reached')
+signal.signal(signal.SIGTERM,deadline_signal)
 assert os.environ.get('GITHUB_ACTIONS')=='true'
 stop=threading.Event();connections=[];threads=[];children=[];clients=[];interrupted=threading.Event();report={'native_app':False,'real_ssh':False,'passed':False}
 key=paramiko.RSAKey.generate(2048)
@@ -87,6 +89,8 @@ try:
  time.sleep(3)
  options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str((ROOT/'.native-owned'/('nexussh.exe' if sys.platform=='win32' else 'nexussh')) if (ROOT/'.native-owned').exists() else ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')
  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
+ driver.command_executor._client_config.timeout=5
+ driver.set_script_timeout(3)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
  flood_id=connect(driver,'flood');time.sleep(2)
@@ -168,7 +172,6 @@ finally:
  if driver and not report['passed']:
   try:report['diagnostic']=driver.execute_script("return {inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
   except Exception:pass
- pathlib.Path('native-output-receipt.json').write_text(json.dumps(report))
  stop.set();listener.close()
  for transport in connections:transport.close()
  if driver:
@@ -187,3 +190,6 @@ finally:
    psutil.wait_procs(alive,timeout=3)
   except psutil.NoSuchProcess:pass
  for t in threads:t.join(timeout=.2)
+ report['cleanup_completed']=all(p.poll() is not None for p in children)
+ report['passed']=report['passed'] and report['cleanup_completed']
+ pathlib.Path('native-output-receipt.json').write_text(json.dumps(report))

@@ -64,7 +64,7 @@ jobs:
       - run: python3 -m pip install playwright
       - run: python3 -m playwright install --with-deps chromium
       - name: Bounded actual xterm GUI stress
-        run: timeout --kill-after=5s 180s python3 tests/output_frontend_stress.py > frontend-stress.json
+        run: timeout --kill-after=20s 180s python3 tests/output_frontend_stress.py > frontend-stress.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -149,7 +149,7 @@ jobs:
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run -a bash -c 'openbox >/dev/null 2>&1 & timeout --kill-after=5s 120s python3 tests/output_native_gui.py > native-output.json'
+        run: xvfb-run -a bash -c 'openbox >/dev/null 2>&1 & timeout --kill-after=20s 120s python3 tests/output_native_gui.py > native-output.json'
       - name: Real Windows native application and local SSH fixture
         if: runner.os == 'Windows'
         shell: pwsh

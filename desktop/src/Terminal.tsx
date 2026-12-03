@@ -1123,6 +1123,7 @@ export function TerminalView({
 
   return (
     <div
+      data-session-id={sessionId}
       className="relative w-full h-full"
       style={{ display: visible ? "block" : "none", minHeight: 0 }}
     >

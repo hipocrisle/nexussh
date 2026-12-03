@@ -97,4 +97,6 @@ jobs:
         if: always()
         with:
           name: output-native-gui
-          path: native-output.json
+          path: |
+            native-output.json
+            native-output-receipt.json

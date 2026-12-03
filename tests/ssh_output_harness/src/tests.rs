@@ -33,7 +33,7 @@ async fn connect(address:std::net::SocketAddr,key:russh::keys::ssh_key::PublicKe
  let mut channel=session.channel_open_session().await.unwrap();channel.request_shell(true).await.unwrap();
  let output=Arc::new(Mutex::new(OutputBuffer::default()));output.lock().await.ready=true;
  let sink=Sink(output.clone());let stop=Arc::new(Notify::new());let halt=stop.clone();let interrupt=Arc::new(Notify::new());let ctrl=interrupt.clone();let (tx,mut rx)=mpsc::channel(64);
- let task=tokio::spawn(async move{tokio::select!{biased;_=halt.notified()=>"cancelled".into(),result=ssh_flow::run(&mut channel,&mut rx,session,sink,Duration::from_secs(20),ctrl)=>result}});
+ let task=tokio::spawn(async move{tokio::select!{biased;_=halt.notified()=>"cancelled".into(),result=ssh_flow::run(&mut channel,&mut rx,&session,sink,Duration::from_secs(20),ctrl)=>result}});
  (task,output,interrupt,stop,tx)
 }
 #[tokio::test(flavor="multi_thread",worker_threads=2)]async fn real_ssh_flood_control_and_isolation(){

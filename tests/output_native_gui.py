@@ -8,7 +8,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 assert os.environ.get('GITHUB_ACTIONS')=='true'
 stop=threading.Event();connections=[];threads=[];children=[];clients=[];interrupted=threading.Event();report={'native_app':False,'real_ssh':False,'passed':False}
-key=paramiko.Ed25519Key if False else paramiko.RSAKey.generate(2048)
+key=paramiko.RSAKey.generate(2048)
 class Remote(paramiko.ServerInterface):
  def __init__(self):self.ready=threading.Event();self.name='';self.halt=threading.Event()
  def check_auth_password(self,user,password):self.name=user;return paramiko.AUTH_SUCCESSFUL if password=='fixture' else paramiko.AUTH_FAILED
@@ -59,13 +59,25 @@ def launch(cmd,cwd=None):
 def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
 
+def screen(driver,id):
+ return driver.execute_async_script("const id=arguments[0],done=arguments[1];import('/src/terminalBuffers.ts').then(m=>done(m.readTerminalScreen(id,50)),()=>done(''))",id)
+
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
  field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1:'+str(port));field.send_keys(Keys.ENTER)
  login=wait_element(driver,'input[placeholder="Логин"],input[placeholder="Login"],input[placeholder="Username"]');login.send_keys(name)
  password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
- WebDriverWait(driver,20).until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'.xterm'))>= (1 if name=='flood' else 2))
- return wait_element(driver,'.xterm-helper-textarea')
+ # First connection follows the application's real TOFU confirmation.
+ deadline=time.monotonic()+20
+ while time.monotonic()<deadline:
+  for button in driver.find_elements(By.CSS_SELECTOR,'button'):
+   if button.is_displayed() and button.text.strip() in ('Принять ключ','Accept key'):button.click()
+  wrappers=[e for e in driver.find_elements(By.CSS_SELECTOR,'[data-session-id]') if e.is_displayed()]
+  if wrappers:
+   owner=wrappers[-1].get_attribute('data-session-id')
+   if 'READY' in screen(driver,owner):return owner
+  time.sleep(.2)
+ raise AssertionError('Native SSH terminal did not receive READY')
 
 driver=None
 try:
@@ -76,8 +88,25 @@ try:
  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
- connect(driver,'flood');time.sleep(2)
- connect(driver,'quiet');report['real_ssh']=len(connections)>=2
+ flood_id=connect(driver,'flood');time.sleep(2)
+ quiet_id=connect(driver,'quiet');report['real_ssh']=len(connections)>=2
+ assert quiet_id!=flood_id
+ wait_element(driver,'.xterm-helper-textarea').send_keys('healthy-probe'+Keys.ENTER)
+ WebDriverWait(driver,3).until(lambda d:'ECHO:healthy-probe' in screen(d,quiet_id))
+ report['healthy_session_echo']=True
+ report['memory_samples']=[]
+ for _ in range(8):
+  processes=[]
+  for parent in children:
+   try:processes+=psutil.Process(parent.pid).children(recursive=True)
+   except psutil.Error:pass
+  pss=0
+  for process in processes:
+   try:pss+=getattr(process.memory_full_info(),'pss',process.memory_info().rss)
+   except psutil.Error:pass
+  report['memory_samples'].append(pss)
+  assert pss<1024*1024*1024
+  time.sleep(1)
  # Both UI controls and native read-only commands must respond under flood.
  began=time.monotonic();
  result=driver.execute_async_script("const done=arguments[0];window.__TAURI_INTERNALS__.invoke('ssh_resize',{sessionId:'missing-fixture',cols:80,rows:24}).then(()=>done(true),()=>done(true))")
@@ -89,22 +118,38 @@ try:
  report['ctrl_c_delivered']=True
  # Resume normal command input after the flow subsides.
  textarea.send_keys('echo-probe'+Keys.ENTER);time.sleep(2)
- visible_text=driver.execute_script("return [...document.querySelectorAll('.xterm-screen')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.textContent).join('')")
- # Canvas renderer may not expose screen text: a native queue-empty check is not substituted for pixels here.
- report['post_interrupt_input_sent']=True
- # Close just the current tab through the real keyboard handler while another remains.
- began=time.monotonic();driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,'w');time.sleep(.4)
+ WebDriverWait(driver,8).until(lambda d:'ECHO:echo-probe' in screen(d,flood_id))
+ report['post_interrupt_echo_verified']=True
+ # A fresh flood is closed while it is actually producing output.
+ third_id=connect(driver,'flood');assert third_id not in (flood_id,quiet_id)
+ time.sleep(1)
+ before=len(driver.find_elements(By.CSS_SELECTOR,'[data-session-id]'))
+ began=time.monotonic();driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,'w')
+ WebDriverWait(driver,2).until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'[data-session-id]'))==before-1)
  report['tab_close_roundtrip_ms']=round((time.monotonic()-began)*1000)
- report['other_tab_alive']=bool(driver.find_elements(By.CSS_SELECTOR,'.xterm'))
+ report['other_tab_alive']='healthy-probe' in screen(driver,quiet_id)
  assert report['other_tab_alive']
- # Finally request real OS-window close; accept the app's normal confirmation if shown.
+ # Close the app during another real flood, through the normal confirmation.
+ connect(driver,'flood');time.sleep(1)
+ processes=[]
+ for parent in children:
+  try:processes+=psutil.Process(parent.pid).children(recursive=True)
+  except psutil.Error:pass
+ apps=[p for p in processes if p.name()=='nexussh'];assert apps
+ began=time.monotonic()
  driver.execute_script("void window.__TAURI_INTERNALS__.invoke('plugin:window|close',{label:'main'})")
  time.sleep(.5)
- for button in driver.find_elements(By.CSS_SELECTOR,'[role="dialog"] button'):
-  if button.text.strip() in ('Закрыть','Close','Да','Yes','Подтвердить','Confirm'):button.click();break
+ for button in driver.find_elements(By.CSS_SELECTOR,'.nx-scrim button'):
+  if button.text.strip() in ('OK','Закрыть','Close','Да','Yes','Подтвердить','Confirm'):button.click();break
+ deadline=time.monotonic()+4
+ while any(p.is_running() and p.status()!=psutil.STATUS_ZOMBIE for p in apps):
+  assert time.monotonic()<deadline,'application did not exit under flood'
+  time.sleep(.1)
+ report['app_exit_ms']=round((time.monotonic()-began)*1000)
  report['passed']=True
  print(json.dumps(report))
 finally:
+ pathlib.Path('native-output-receipt.json').write_text(json.dumps(report))
  stop.set();listener.close()
  for transport in connections:transport.close()
  if driver:

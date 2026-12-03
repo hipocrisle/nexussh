@@ -1120,12 +1120,13 @@ pub async fn ssh_connect(
             &sid,
             &mut channel,
             &mut rx,
-            session,
+            &session,
             gate.clone(),
             ka, interrupt.clone(),
         )
         ;
         let close_reason=tokio::select!{biased; _=stop.notified()=>"user disconnected".to_string(), result=operation=>result};
+        let _=tokio::time::timeout(std::time::Duration::from_millis(200),session.disconnect(Disconnect::ByApplication,"session ended","en")).await;
         { let mut g=gate.lock().await; if let OutputGate::Pull(b)=&mut *g { b.closed=Some(close_reason.clone()); } }
         // Retain a bounded tail until consumed. An absent frontend cannot leak it forever.
         let expiry_manager=manager.clone();let expiry_id=sid.clone();let expiry_gate=gate.clone();
@@ -1165,7 +1166,7 @@ impl crate::ssh_flow::Output for AppOutput {
     async fn room(&self)->bool{let g=self.gate.lock().await;matches!(&*g,OutputGate::Pull(b) if b.room())}
     async fn push(&self,bytes:&[u8])->Result<(),()>{crate::history::record_output(&self.app,&self.sid,bytes);let mut g=self.gate.lock().await;if let OutputGate::Pull(b)=&mut *g{b.push(bytes)}else{Err(())}}
 }
-async fn run_session_loop(app:&AppHandle,sid:&str,channel:&mut russh::Channel<client::Msg>,rx:&mut mpsc::Receiver<SessionCommand>,session:client::Handle<TofuHandler>,gate:Arc<Mutex<OutputGate>>,ka_interval:std::time::Duration,interrupt:Arc<tokio::sync::Notify>)->String{
+async fn run_session_loop(app:&AppHandle,sid:&str,channel:&mut russh::Channel<client::Msg>,rx:&mut mpsc::Receiver<SessionCommand>,session:&client::Handle<TofuHandler>,gate:Arc<Mutex<OutputGate>>,ka_interval:std::time::Duration,interrupt:Arc<tokio::sync::Notify>)->String{
     crate::ssh_flow::run(channel,rx,session,AppOutput{app:app.clone(),sid:sid.into(),gate},ka_interval,interrupt).await
 }
 

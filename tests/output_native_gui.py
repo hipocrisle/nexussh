@@ -10,14 +10,15 @@ def deadline_signal(*_):raise TimeoutError('Owned fixture deadline reached')
 signal.signal(signal.SIGTERM,deadline_signal)
 assert os.environ.get('GITHUB_ACTIONS')=='true'
 stop=threading.Event();connections=[];threads=[];children=[];clients=[];interrupted=threading.Event();report={'native_app':False,'real_ssh':False,'passed':False}
+events=[]
 key=paramiko.RSAKey.generate(2048)
 class Remote(paramiko.ServerInterface):
  def __init__(self):self.ready=threading.Event();self.name='';self.halt=threading.Event()
- def check_auth_password(self,user,password):self.name=user;return paramiko.AUTH_SUCCESSFUL if password=='fixture' else paramiko.AUTH_FAILED
+ def check_auth_password(self,user,password):self.name=user;events.append({'event':'auth','user':user,'password_matches':password=='fixture'});return paramiko.AUTH_SUCCESSFUL if password=='fixture' else paramiko.AUTH_FAILED
  def get_allowed_auths(self,user):return 'password'
  def check_channel_request(self,kind,id):return paramiko.OPEN_SUCCEEDED if kind=='session' else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
- def check_channel_pty_request(self,*args):return True
- def check_channel_shell_request(self,channel):self.ready.set();return True
+ def check_channel_pty_request(self,*args):events.append({'event':'pty'});return True
+ def check_channel_shell_request(self,channel):events.append({'event':'shell'});self.ready.set();return True
  def check_channel_window_change_request(self,*args):return True
 
 def serve(sock):
@@ -31,7 +32,9 @@ def serve(sock):
     try:
      data=channel.recv(8192)
      if not data:return
-     if b'\x03' in data:remote.halt.set();interrupted.set();channel.sendall(b'\r\nRECOVERED\r\n')
+     if b'\x03' in data:remote.halt.set();
+      if remote.name=='flood':interrupted.set()
+      channel.sendall(b'\r\nRECOVERED\r\n')
      else:channel.sendall(data)
     except socket.timeout:continue
     except Exception:return
@@ -44,7 +47,7 @@ def serve(sock):
     try:channel.sendall(payload)
     except socket.timeout:continue
   while not stop.wait(.1) and transport.is_active():pass
- except Exception:pass
+ except Exception as e:events.append({'event':'server_error','type':type(e).__name__})
  finally:transport.close()
 listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen();listener.settimeout(.2);port=listener.getsockname()[1]
 def accept():
@@ -56,7 +59,7 @@ def accept():
 threading.Thread(target=accept,daemon=True).start()
 
 def launch(cmd,cwd=None):
- p=subprocess.Popen(cmd,cwd=cwd,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));children.append(p);return p
+ log=open('native-'+('driver' if 'tauri-driver' in str(cmd[0]) else 'vite')+'.log','wb');p=subprocess.Popen(cmd,cwd=cwd,stdout=log,stderr=subprocess.STDOUT,**({'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform=='win32' else {'start_new_session':True}));log.close();children.append(p);return p
 
 def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
@@ -192,6 +195,7 @@ finally:
    psutil.wait_procs(alive,timeout=3)
   except psutil.NoSuchProcess:pass
  for t in threads:t.join(timeout=.2)
+ report['remote_events']=events[-64:]
  report['cleanup_completed']=all(p.poll() is not None for p in children)
  report['passed']=report['passed'] and report['cleanup_completed']
  pathlib.Path('native-output-receipt.json').write_text(json.dumps(report))

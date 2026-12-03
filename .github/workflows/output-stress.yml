@@ -167,3 +167,5 @@ jobs:
             native-output.json
             native-output-receipt.json
             native-errors.log
+            native-driver.log
+            native-vite.log

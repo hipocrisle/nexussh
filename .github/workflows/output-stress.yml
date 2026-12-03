@@ -54,6 +54,8 @@ jobs:
           printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-$target
       - name: Compile real application library
         run: cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml --lib
+      - name: Real recording queue overload and isolation tests
+        run: python tests/run_history_output_checks.py
   frontend:
     if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'frontend'
     runs-on: ubuntu-24.04

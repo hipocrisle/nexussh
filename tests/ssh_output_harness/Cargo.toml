@@ -8,4 +8,4 @@ publish=false
 russh={version="=0.61.1",features=["des"]}
 tokio={version="1",features=["full"]}
 async-trait="0.1"
-rand="0.9"
+rand="=0.10.1"

@@ -25,7 +25,7 @@ pub async fn run<H:client::Handler,O:Output>(channel:&mut russh::Channel<client:
         let room=output.room().await;
         tokio::select! { biased;
             _ = interrupt.notified() => {
-                if tokio::time::timeout(std::time::Duration::from_secs(1),channel.data(&[3u8][..])).await.is_err(){return "SSH input stalled; session closed".into();}
+                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(1),channel.data(&[3u8][..])).await,Ok(Ok(()))){return "SSH input stalled; session closed".into();}
             }
             _ = keepalive.tick() => {
                 let _ = session.send_keepalive(true).await;
@@ -34,9 +34,12 @@ pub async fn run<H:client::Handler,O:Output>(channel:&mut russh::Channel<client:
                 let Some(cmd) = cmd else { return "channel closed".into(); };
                 match cmd {
                     SessionCommand::Data(bytes) => {
-                        if let Err(e) = channel.data(bytes.as_slice()).await {
-                            return format!("send error: {e}");
-                        }
+                        // Ctrl+C can preempt an ordinary input write waiting on SSH flow control.
+                        let result=tokio::select!{biased;
+                            _=interrupt.notified()=>match tokio::time::timeout(std::time::Duration::from_secs(1),channel.data(&[3u8][..])).await{Ok(result)=>result,Err(_)=>return "SSH input stalled; session closed".into()},
+                            result=channel.data(bytes.as_slice())=>result,
+                        };
+                        if let Err(e)=result{return format!("send error: {e}");}
                     }
                     SessionCommand::Resize { cols, rows } => {
                         if let Err(e) = channel.window_change(cols as u32, rows as u32, 0, 0).await {

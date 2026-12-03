@@ -1,5 +1,5 @@
 """Bounded real-Chromium/xterm stress; SSH transport is explicitly a fixture here."""
-import json,pathlib,subprocess,time,urllib.request
+import json,pathlib,subprocess,time,urllib.request,os,signal
 from playwright.sync_api import sync_playwright
 root=pathlib.Path(__file__).resolve().parents[1]
 fixture=root/'desktop/.output-stress.html'
@@ -18,7 +18,7 @@ window.setMode=name=>{mode=name;source=new TextEncoder().encode(name==='ansi'?'\
 window.stats=()=>({mode,maxQueue,maxActive,bytes,writes,heartbeat,maxLag,switched,interrupted,closed,pressure,queue,failure:window.failure??null,heap:performance.memory?.usedJSHeapSize??null});
 window.setMode('lines');pump.start();window.ready=true;
 </script>''')
-process=subprocess.Popen(['npm','run','dev','--','--host','127.0.0.1'],cwd=root/'desktop',stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
+process=subprocess.Popen(['npm','run','dev','--','--host','127.0.0.1'],cwd=root/'desktop',stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT,start_new_session=True)
 try:
     deadline=time.monotonic()+30
     while True:
@@ -30,13 +30,13 @@ try:
         browser=p.chromium.launch(args=['--js-flags=--expose-gc'])
         page=browser.new_page();page.goto('http://127.0.0.1:1420/.output-stress.html');page.wait_for_function('window.ready===true',timeout=15000)
         samples=[]
-        for mode in ['lines','long','ansi','osc']:
+        for mode,seconds in [('lines',60),('long',30),('ansi',20),('osc',10)]:
             page.evaluate('(m)=>window.setMode(m)',mode)
-            for i in range(5):
+            for i in range(seconds):
                 page.wait_for_timeout(1000);page.locator('#switch').click(timeout=1500);samples.append(page.evaluate('window.stats()'))
         page.locator('#interrupt').click(timeout=1500)
         page.wait_for_function('window.stats().queue===0',timeout=15000)
-        end=page.evaluate('window.stats()');assert end['maxActive']==1 and end['maxQueue']<=1048576 and end['maxLag']<1000 and end['bytes']>1024*1024 and not end['failure']
+        end=page.evaluate('window.stats()');assert end['maxActive']==1 and end['maxQueue']<=1048576 and end['maxLag']<1000 and end['bytes']>16*1024*1024 and all(s['heap'] is None or s['heap']<192*1024*1024 for s in samples) and not end['failure']
         assert end['interrupted'] and end['heartbeat']>100
         # UTF-8/ANSI state across one-byte writes, using real xterm.
         exact=page.evaluate('''async()=>{const t=new window.TerminalClass({cols:80,rows:24});const data=new TextEncoder().encode('\\x1b[32mПривет 世界\\x1b[0m');for(const byte of data)await new Promise(r=>t.write(new Uint8Array([byte]),r));const text=t.buffer.active.getLine(0).translateToString(true);t.dispose();return text}''')
@@ -45,7 +45,7 @@ try:
         browser.close()
         print(json.dumps({'real_chromium_xterm':True,'transport':'bounded_fixture_not_native_ssh','samples':samples,'final':end,'utf8_ansi_exact':True,'closed':True}))
 finally:
-    process.terminate()
+    os.killpg(process.pid,signal.SIGTERM)
     try:process.wait(timeout=5)
-    except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+    except subprocess.TimeoutExpired:os.killpg(process.pid,signal.SIGKILL);process.wait(timeout=5)
     fixture.unlink(missing_ok=True)

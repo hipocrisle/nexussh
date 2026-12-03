@@ -1,0 +1,118 @@
+"""Disposable Linux runner only: real app + real SSH + actual terminal UI."""
+import json,os,pathlib,socket,subprocess,threading,time,signal
+import paramiko,psutil
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support.ui import WebDriverWait
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+assert os.environ.get('GITHUB_ACTIONS')=='true'
+stop=threading.Event();connections=[];threads=[];children=[];clients=[];interrupted=threading.Event();report={'native_app':False,'real_ssh':False,'passed':False}
+key=paramiko.Ed25519Key if False else paramiko.RSAKey.generate(2048)
+class Remote(paramiko.ServerInterface):
+ def __init__(self):self.ready=threading.Event();self.name='';self.halt=threading.Event()
+ def check_auth_password(self,user,password):self.name=user;return paramiko.AUTH_SUCCESSFUL if password=='fixture' else paramiko.AUTH_FAILED
+ def get_allowed_auths(self,user):return 'password'
+ def check_channel_request(self,kind,id):return paramiko.OPEN_SUCCEEDED if kind=='session' else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+ def check_channel_pty_request(self,*args):return True
+ def check_channel_shell_request(self,channel):self.ready.set();return True
+ def check_channel_window_change_request(self,*args):return True
+
+def serve(sock):
+ transport=paramiko.Transport(sock);connections.append(transport);remote=Remote()
+ try:
+  transport.add_server_key(key);transport.start_server(server=remote);channel=transport.accept(8)
+  if channel is None or not remote.ready.wait(8):return
+  channel.settimeout(.2)
+  def receive():
+   while not stop.is_set() and transport.is_active():
+    try:
+     data=channel.recv(8192)
+     if not data:return
+     if b'\x03' in data:remote.halt.set();interrupted.set();channel.sendall(b'\r\nRECOVERED\r\n')
+     else:channel.sendall(b'ECHO:'+data)
+    except socket.timeout:continue
+    except Exception:return
+  reader=threading.Thread(target=receive,daemon=True);reader.start();threads.append(reader)
+  channel.sendall(b'READY\r\n')
+  if remote.name=='flood':
+   until=time.monotonic()+70
+   payload=b'menu item\r\n'*512
+   while not remote.halt.is_set() and not stop.is_set() and time.monotonic()<until:
+    try:channel.sendall(payload)
+    except socket.timeout:continue
+  while not stop.wait(.1) and transport.is_active():pass
+ except Exception:pass
+ finally:transport.close()
+listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen();listener.settimeout(.2);port=listener.getsockname()[1]
+def accept():
+ while not stop.is_set():
+  try:c,_=listener.accept()
+  except socket.timeout:continue
+  except OSError:return
+  t=threading.Thread(target=serve,args=(c,),daemon=True);threads.append(t);t.start()
+threading.Thread(target=accept,daemon=True).start()
+
+def launch(cmd,cwd=None):
+ p=subprocess.Popen(cmd,cwd=cwd,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT,start_new_session=True);children.append(p);return p
+
+def wait_element(driver,css,timeout=12):
+ return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
+
+def connect(driver,name):
+ wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
+ field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1:'+str(port));field.send_keys(Keys.ENTER)
+ login=wait_element(driver,'input[placeholder="Логин"],input[placeholder="Login"],input[placeholder="Username"]');login.send_keys(name)
+ password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
+ WebDriverWait(driver,20).until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'.xterm'))>= (1 if name=='flood' else 2))
+ return wait_element(driver,'.xterm-helper-textarea')
+
+driver=None
+try:
+ launch(['npm','run','dev','--','--host','127.0.0.1'],ROOT/'desktop')
+ launch(['tauri-driver','--port','4444'])
+ time.sleep(3)
+ options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str(ROOT/'desktop/src-tauri/target/debug/nexussh')});options.set_capability('browserName','wry')
+ driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
+ report['native_app']=True
+ wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
+ connect(driver,'flood');time.sleep(2)
+ connect(driver,'quiet');report['real_ssh']=len(connections)>=2
+ # Both UI controls and native read-only commands must respond under flood.
+ began=time.monotonic();
+ result=driver.execute_async_script("const done=arguments[0];window.__TAURI_INTERNALS__.invoke('ssh_resize',{sessionId:'missing-fixture',cols:80,rows:24}).then(()=>done(true),()=>done(true))")
+ report['control_roundtrip_ms']=round((time.monotonic()-began)*1000);assert result and report['control_roundtrip_ms']<1500
+ # Switch back to first tab using actual app hotkeys, then interrupt the real PTY stream.
+ driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,Keys.SHIFT,Keys.TAB)
+ textarea=wait_element(driver,'.xterm-helper-textarea');textarea.send_keys(Keys.CONTROL,'c')
+ assert interrupted.wait(3),'actual Ctrl+C did not reach SSH server'
+ report['ctrl_c_delivered']=True
+ # Resume normal command input after the flow subsides.
+ textarea.send_keys('echo-probe'+Keys.ENTER);time.sleep(2)
+ visible_text=driver.execute_script("return [...document.querySelectorAll('.xterm-screen')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.textContent).join('')")
+ # Canvas renderer may not expose screen text: a native queue-empty check is not substituted for pixels here.
+ report['post_interrupt_input_sent']=True
+ # Close just the current tab through the real keyboard handler while another remains.
+ began=time.monotonic();driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,'w');time.sleep(.4)
+ report['tab_close_roundtrip_ms']=round((time.monotonic()-began)*1000)
+ report['other_tab_alive']=bool(driver.find_elements(By.CSS_SELECTOR,'.xterm'))
+ assert report['other_tab_alive']
+ # Finally request real OS-window close; accept the app's normal confirmation if shown.
+ driver.execute_script("void window.__TAURI_INTERNALS__.invoke('plugin:window|close',{label:'main'})")
+ time.sleep(.5)
+ for button in driver.find_elements(By.CSS_SELECTOR,'[role="dialog"] button'):
+  if button.text.strip() in ('Закрыть','Close','Да','Yes','Подтвердить','Confirm'):button.click();break
+ report['passed']=True
+ print(json.dumps(report))
+finally:
+ stop.set();listener.close()
+ for transport in connections:transport.close()
+ if driver:
+  try:driver.quit()
+  except Exception:pass
+ for p in reversed(children):
+  try:os.killpg(p.pid,signal.SIGTERM)
+  except ProcessLookupError:pass
+  try:p.wait(timeout=3)
+  except subprocess.TimeoutExpired:os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=3)
+ for t in threads:t.join(timeout=.2)

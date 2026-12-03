@@ -727,6 +727,7 @@ struct Recorder {
     alt_carry: Vec<u8>,
     light: bool,
     paused: bool,
+    failed: bool,
 }
 
 impl Recorder {
@@ -772,7 +773,7 @@ impl Recorder {
             || (!self.buf.is_empty()
                 && self.last_flush.elapsed() >= Duration::from_millis(1000))
         {
-            let _ = self.flush();
+            if self.flush().is_err(){self.failed=true;}
         }
     }
 
@@ -910,6 +911,7 @@ impl HistoryState {
             alt_carry: Vec::new(),
             light,
             paused: false,
+            failed: false,
         };
         let (sender,receiver)=sync_channel::<RecordCommand>(32);
         let failed=Arc::new(AtomicBool::new(false));
@@ -920,7 +922,7 @@ impl HistoryState {
             loop {
                 if failed.load(Ordering::Relaxed){rec.meta.truncated=true;break;}
                 match receiver.recv_timeout(Duration::from_millis(800)){
-                    Ok(RecordCommand::Data(bytes))=>rec.record(&bytes),
+                    Ok(RecordCommand::Data(bytes))=>{rec.record(&bytes);if rec.failed{failed.store(true,Ordering::Relaxed);let _=notify.emit("ssh-recording-warning",serde_json::json!({"session_id":owner}));break;}},
                     Ok(RecordCommand::Pause(paused))=>rec.paused=paused,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{if rec.flush().is_err(){rec.meta.truncated=true;failed.store(true,Ordering::Relaxed);let _=notify.emit("ssh-recording-warning",serde_json::json!({"session_id":owner}));break;}}

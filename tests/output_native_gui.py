@@ -64,7 +64,7 @@ def screen(driver,id):
 
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
- field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1');port_field=wait_element(driver,'input[inputmode="numeric"]');port_field.send_keys(Keys.CONTROL,'a');port_field.send_keys(str(port));field.send_keys(Keys.ENTER)
+ field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1');port_field=wait_element(driver,'input[inputmode="numeric"]');port_field.clear();port_field.send_keys(str(port));field.send_keys(Keys.ENTER)
  login=wait_element(driver,'input[placeholder="логин"],input[placeholder="login"]');login.send_keys(name)
  password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
  # First connection follows the application's real TOFU confirmation.
@@ -72,9 +72,9 @@ def connect(driver,name):
  while time.monotonic()<deadline:
   for button in driver.find_elements(By.CSS_SELECTOR,'button'):
    if button.is_displayed() and button.text.strip() in ('Принять ключ','Accept key'):button.click()
-  wrappers=[e for e in driver.find_elements(By.CSS_SELECTOR,'[data-session-id]') if e.is_displayed()]
+  wrappers=driver.execute_script("return [...document.querySelectorAll('[data-session-id]')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.sessionId)")
   if wrappers:
-   owner=wrappers[-1].get_attribute('data-session-id')
+   owner=wrappers[-1]
    text=screen(driver,owner)
    if ('menu item' if name=='flood' else 'READY') in text:return owner
   time.sleep(.2)
@@ -85,7 +85,7 @@ try:
  launch(['npm','run','dev','--','--host','127.0.0.1'],ROOT/'desktop')
  launch(['tauri-driver','--port','4444'])
  time.sleep(3)
- options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str(ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')
+ options=webdriver.EdgeOptions();options.set_capability('tauri:options',{'application':str((ROOT/'.native-owned'/('nexussh.exe' if sys.platform=='win32' else 'nexussh')) if (ROOT/'.native-owned').exists() else ROOT/('desktop/src-tauri/target/debug/nexussh.exe' if sys.platform=='win32' else 'desktop/src-tauri/target/debug/nexussh'))});options.set_capability('browserName','wry')
  driver=webdriver.Remote('http://127.0.0.1:4444',options=options)
  report['native_app']=True
  wait_element(driver,'button[title="New tab — Ctrl+T"]',30)
@@ -123,7 +123,7 @@ try:
  report['control_roundtrip_ms']=round((time.monotonic()-began)*1000);assert result and report['control_roundtrip_ms']<1500
  # Switch back to first tab using actual app hotkeys, then interrupt the real PTY stream.
  driver.find_elements(By.CSS_SELECTOR,'button[data-tab-id]')[0].click()
- textarea=wait_element(driver,'.xterm-helper-textarea');textarea.send_keys(Keys.CONTROL,'c')
+ textarea=wait_element(driver,'.xterm-helper-textarea');textarea.send_keys(Keys.CONTROL,'c',Keys.NULL)
  assert interrupted.wait(3),'actual Ctrl+C did not reach SSH server'
  report['ctrl_c_delivered']=True
  # Resume normal command input after the flow subsides.

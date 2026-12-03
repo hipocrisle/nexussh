@@ -8,8 +8,13 @@ on:
         type: choice
         options: [all, transport, frontend, native-gui, application]
         default: all
+      native_run:
+        description: Optional same-source owned native tools artifact run
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 jobs:
   application:
     if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'application'
@@ -91,11 +96,13 @@ jobs:
         with:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
+        if: inputs.native_run == ''
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config webkit2gtk-driver xvfb openbox
       - run: npm ci && npm run build
         working-directory: desktop
       - name: Compile disposable test app, never run dummy sidecar
+        if: inputs.native_run == ''
         shell: bash
         run: |
           mkdir -p desktop/src-tauri/binaries
@@ -103,6 +110,27 @@ jobs:
           printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-$target
           cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --bin nexussh
           cargo install tauri-driver --locked
+      - name: Package owned tools for same-source test reuse
+        if: inputs.native_run == ''
+        run: python tests/native_tools.py package
+      - uses: actions/upload-artifact@v4
+        if: inputs.native_run == ''
+        with:
+          name: owned-native-tools-${{ matrix.os }}
+          path: .native-owned/
+          retention-days: 3
+      - uses: actions/download-artifact@v4
+        if: inputs.native_run != ''
+        with:
+          name: owned-native-tools-${{ matrix.os }}
+          path: .native-owned/
+          run-id: ${{ inputs.native_run }}
+          github-token: ${{ github.token }}
+      - name: Verify native source and binary hashes, use only owned tools
+        shell: bash
+        run: |
+          python tests/native_tools.py verify
+          echo "$GITHUB_WORKSPACE/.native-owned" >> "$GITHUB_PATH"
       - name: Match Windows WebView2 driver without modifying the runtime
         if: runner.os == 'Windows'
         shell: pwsh

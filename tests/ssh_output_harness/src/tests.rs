@@ -41,7 +41,7 @@ async fn connect(address:std::net::SocketAddr,key:russh::keys::ssh_key::PublicKe
  let key=russh::keys::PrivateKey::random(&mut rand::rng(),russh::keys::Algorithm::Ed25519).unwrap();let public=key.public_key().clone();
  let config=Arc::new(server::Config{keys:vec![key],auth_rejection_time:Duration::ZERO,auth_rejection_time_initial:Some(Duration::ZERO),..Default::default()});
  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();let interrupts=Arc::new(AtomicUsize::new(0));let mut remote=Remote{mode:String::new(),stop:Arc::new(AtomicBool::new(false)),interrupts:interrupts.clone()};
- let server=remote.run_on_socket(config,&listener);let shutdown=server.handle();let server_task=tokio::spawn(server);
+ let (shutdown_tx,shutdown_rx)=tokio::sync::oneshot::channel();let server_task=tokio::spawn(async move{let server=remote.run_on_socket(config,&listener);let _=shutdown_tx.send(server.handle());server.await});let shutdown=shutdown_rx.await.unwrap();
  for mode in ["lines","long","ansi"]{
   let (flood,buffer,ctrl,stop,_tx)=connect(address,public.clone(),mode).await;
   let (quiet,healthy,_quiet_ctrl,quiet_stop,quiet_tx)=connect(address,public.clone(),"quiet").await;

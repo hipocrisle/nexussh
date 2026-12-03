@@ -66,4 +66,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Real loopback SSH flood and independent controls
-        run: timeout --kill-after=5s 900s cargo test --manifest-path tests/ssh_output_harness/Cargo.toml -- --nocapture
+        run: |
+          cp desktop/src-tauri/Cargo.lock tests/ssh_output_harness/Cargo.lock
+          timeout --kill-after=5s 900s cargo test --manifest-path tests/ssh_output_harness/Cargo.toml -- --nocapture

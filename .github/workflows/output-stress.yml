@@ -8,6 +8,10 @@ on:
         type: choice
         options: [all, transport, frontend, native-gui, application]
         default: all
+      native_os:
+        type: choice
+        options: [both, linux, windows]
+        default: both
       native_run:
         description: Optional same-source owned native tools artifact run
         type: string
@@ -87,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: ${{ fromJSON(inputs.native_os == 'linux' && '["ubuntu-24.04"]' || inputs.native_os == 'windows' && '["windows-latest"]' || '["ubuntu-24.04","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:

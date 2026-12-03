@@ -67,7 +67,7 @@ def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
 
 def screen(driver,id):
- return driver.execute_script("const root=[...document.querySelectorAll('[data-session-id]')].find(e=>e.dataset.sessionId===arguments[0]);return [...(root?.querySelectorAll('.xterm-rows > div')??[])].map(e=>e.textContent).join('\\n').replace(/\\u00a0/g,' ')",id)
+ return driver.execute_script("const root=[...document.querySelectorAll('[data-session-id]')].find(e=>e.dataset.sessionId===arguments[0]);return [...(root?.querySelectorAll('.xterm-rows > div')??[])].map(e=>e.textContent).join(String.fromCharCode(10)).replaceAll(String.fromCharCode(160),' ')",id)
 
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()

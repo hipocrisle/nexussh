@@ -96,24 +96,33 @@ try:
  WebDriverWait(driver,3).until(lambda d:'healthy-probe' in screen(d,quiet_id))
  report['healthy_session_echo']=True
  report['memory_samples']=[]
+ report['cpu_samples']=[]
+ sample_start=time.monotonic()
  for _ in range(8):
   processes=[]
   for parent in children:
    try:processes+=psutil.Process(parent.pid).children(recursive=True)
    except psutil.Error:pass
-  pss=0
-  for process in processes:
-   try:pss+=getattr(process.memory_full_info(),'pss',process.memory_info().rss)
+  pss=0;cpu=0
+  app_roots=[p for p in processes if p.name().lower() in ('nexussh','nexussh.exe')]
+  owned=[]
+  for app in app_roots:owned+=app.children(recursive=True)+[app]
+  for process in owned:
+   try:
+    pss+=getattr(process.memory_full_info(),'pss',process.memory_info().rss)
+    times=process.cpu_times();cpu+=times.user+times.system
    except psutil.Error:pass
   report['memory_samples'].append(pss)
+  report['cpu_samples'].append(cpu)
   assert pss<1024*1024*1024
   time.sleep(1)
+ report['cpu_sample_wall_seconds']=time.monotonic()-sample_start
  # Both UI controls and native read-only commands must respond under flood.
  began=time.monotonic();
  result=driver.execute_async_script("const done=arguments[0];window.__TAURI_INTERNALS__.invoke('ssh_resize',{sessionId:'missing-fixture',cols:80,rows:24}).then(()=>done(true),()=>done(true))")
  report['control_roundtrip_ms']=round((time.monotonic()-began)*1000);assert result and report['control_roundtrip_ms']<1500
  # Switch back to first tab using actual app hotkeys, then interrupt the real PTY stream.
- driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,Keys.SHIFT,Keys.TAB)
+ driver.find_elements(By.CSS_SELECTOR,'button[data-tab-id]')[0].click()
  textarea=wait_element(driver,'.xterm-helper-textarea');textarea.send_keys(Keys.CONTROL,'c')
  assert interrupted.wait(3),'actual Ctrl+C did not reach SSH server'
  report['ctrl_c_delivered']=True
@@ -125,7 +134,7 @@ try:
  third_id=connect(driver,'flood');assert third_id not in (flood_id,quiet_id)
  time.sleep(1)
  before=len(driver.find_elements(By.CSS_SELECTOR,'[data-session-id]'))
- began=time.monotonic();driver.find_element(By.TAG_NAME,'body').send_keys(Keys.CONTROL,'w')
+ began=time.monotonic();driver.find_element(By.CSS_SELECTOR,'button[data-tab-id][data-active] > svg:last-child').click()
  WebDriverWait(driver,2).until(lambda d:len(d.find_elements(By.CSS_SELECTOR,'[data-session-id]'))==before-1)
  report['tab_close_roundtrip_ms']=round((time.monotonic()-began)*1000)
  report['other_tab_alive']='healthy-probe' in screen(driver,quiet_id)

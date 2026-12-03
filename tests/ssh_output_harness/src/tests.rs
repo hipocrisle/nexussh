@@ -3,22 +3,23 @@ use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
 use russh::{client,server,Channel,ChannelId};
 use russh::server::Server as _;
 use tokio::sync::{Mutex,Notify,mpsc};
+use tokio::io::AsyncWriteExt;
 use std::time::{Duration,Instant};
-#[derive(Clone)]struct Remote {mode:String,stop:Arc<AtomicBool>,interrupts:Arc<AtomicUsize>}
-impl server::Server for Remote {type Handler=Self;fn new_client(&mut self,_:Option<std::net::SocketAddr>)->Self{Self{mode:String::new(),stop:Arc::new(AtomicBool::new(false)),interrupts:self.interrupts.clone()}}}
+#[derive(Clone)]struct Remote {mode:String,stop:Arc<AtomicBool>,interrupts:Arc<AtomicUsize>,writer:Option<Arc<russh::ChannelWriteHalf<server::Msg>>>}
+impl server::Server for Remote {type Handler=Self;fn new_client(&mut self,_:Option<std::net::SocketAddr>)->Self{Self{mode:String::new(),stop:Arc::new(AtomicBool::new(false)),interrupts:self.interrupts.clone(),writer:None}}}
 impl server::Handler for Remote {
  type Error=russh::Error;
  async fn auth_password(&mut self,user:&str,password:&str)->Result<server::Auth,Self::Error>{self.mode=user.into();Ok(if password=="fixture"{server::Auth::Accept}else{server::Auth::reject()})}
- async fn channel_open_session(&mut self,_:Channel<server::Msg>,_:&mut server::Session)->Result<bool,Self::Error>{Ok(true)}
+ async fn channel_open_session(&mut self,channel:Channel<server::Msg>,_:&mut server::Session)->Result<bool,Self::Error>{let (_,writer)=channel.split();self.writer=Some(Arc::new(writer));Ok(true)}
  async fn shell_request(&mut self,id:ChannelId,session:&mut server::Session)->Result<(),Self::Error>{
   session.channel_success(id)?;
   if self.mode=="quiet"{session.data(id,b"HEALTHY\r\n".to_vec())?;return Ok(());}
-  let handle=session.handle();let stop=self.stop.clone();let mode=self.mode.clone();
+  let mut writer=self.writer.take().unwrap().make_writer();let stop=self.stop.clone();let mode=self.mode.clone();
   tokio::spawn(async move{
    let data=match mode.as_str(){"long"=>vec![b'x';32768],"ansi"=>b"\x1b[31mRED\x1b[0m\r\n".repeat(2048),_=>b"1. menu item\r\n".repeat(2048)};
    let deadline=Instant::now()+Duration::from_secs(12);
-   while !stop.load(Ordering::Relaxed)&&Instant::now()<deadline{if handle.data(id,data.clone()).await.is_err(){break;}tokio::task::yield_now().await;}
-   let _=handle.data(id,b"\r\nRECOVERED\r\n".to_vec()).await;
+   while !stop.load(Ordering::Relaxed)&&Instant::now()<deadline{if tokio::time::timeout(Duration::from_secs(12),writer.write_all(&data)).await.is_err(){break;}tokio::task::yield_now().await;}
+   let _=tokio::time::timeout(Duration::from_secs(3),writer.write_all(b"\r\nRECOVERED\r\n")).await;
   });Ok(())
  }
  async fn data(&mut self,id:ChannelId,data:&[u8],session:&mut server::Session)->Result<(),Self::Error>{if data==[3]{self.stop.store(true,Ordering::Relaxed);self.interrupts.fetch_add(1,Ordering::Relaxed);session.data(id,b"INTERRUPTED\r\n".to_vec())?;}else{session.data(id,data.to_vec())?;}Ok(())}
@@ -40,7 +41,7 @@ async fn connect(address:std::net::SocketAddr,key:russh::keys::ssh_key::PublicKe
  tokio::time::timeout(Duration::from_secs(65),async{
  let key=russh::keys::PrivateKey::random(&mut rand::rng(),russh::keys::Algorithm::Ed25519).unwrap();let public=key.public_key().clone();
  let config=Arc::new(server::Config{keys:vec![key],auth_rejection_time:Duration::ZERO,auth_rejection_time_initial:Some(Duration::ZERO),..Default::default()});
- let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();let interrupts=Arc::new(AtomicUsize::new(0));let mut remote=Remote{mode:String::new(),stop:Arc::new(AtomicBool::new(false)),interrupts:interrupts.clone()};
+ let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();let interrupts=Arc::new(AtomicUsize::new(0));let mut remote=Remote{mode:String::new(),stop:Arc::new(AtomicBool::new(false)),interrupts:interrupts.clone(),writer:None};
  let (shutdown_tx,shutdown_rx)=tokio::sync::oneshot::channel();let server_task=tokio::spawn(async move{let server=remote.run_on_socket(config,&listener);let _=shutdown_tx.send(server.handle());server.await});let shutdown=shutdown_rx.await.unwrap();
  for mode in ["lines","long","ansi"]{
   let (flood,buffer,ctrl,stop,_tx)=connect(address,public.clone(),mode).await;

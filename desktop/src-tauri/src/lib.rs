@@ -15,6 +15,7 @@ pub use local::run_pty_bridge;
 mod localfs;
 mod sftp;
 mod ssh;
+mod ssh_flow;
 mod terminal_output;
 mod ssh_config;
 mod sshlog;

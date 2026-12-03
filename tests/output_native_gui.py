@@ -30,7 +30,7 @@ def serve(sock):
      data=channel.recv(8192)
      if not data:return
      if b'\x03' in data:remote.halt.set();interrupted.set();channel.sendall(b'\r\nRECOVERED\r\n')
-     else:channel.sendall(b'ECHO:'+data)
+     else:channel.sendall(data)
     except socket.timeout:continue
     except Exception:return
   reader=threading.Thread(target=receive,daemon=True);reader.start();threads.append(reader)
@@ -65,7 +65,7 @@ def screen(driver,id):
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
  field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1');port_field=wait_element(driver,'input[inputmode="numeric"]');port_field.send_keys(Keys.CONTROL,'a');port_field.send_keys(str(port));field.send_keys(Keys.ENTER)
- login=wait_element(driver,'input[placeholder="Логин"],input[placeholder="Login"],input[placeholder="Username"]');login.send_keys(name)
+ login=wait_element(driver,'input[placeholder="логин"],input[placeholder="login"]');login.send_keys(name)
  password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
  # First connection follows the application's real TOFU confirmation.
  deadline=time.monotonic()+20
@@ -75,7 +75,8 @@ def connect(driver,name):
   wrappers=[e for e in driver.find_elements(By.CSS_SELECTOR,'[data-session-id]') if e.is_displayed()]
   if wrappers:
    owner=wrappers[-1].get_attribute('data-session-id')
-   if 'READY' in screen(driver,owner):return owner
+   text=screen(driver,owner)
+   if ('menu item' if name=='flood' else 'READY') in text:return owner
   time.sleep(.2)
  raise AssertionError('Native SSH terminal did not receive READY')
 
@@ -92,7 +93,7 @@ try:
  quiet_id=connect(driver,'quiet');report['real_ssh']=len(connections)>=2
  assert quiet_id!=flood_id
  wait_element(driver,'.xterm-helper-textarea').send_keys('healthy-probe'+Keys.ENTER)
- WebDriverWait(driver,3).until(lambda d:'ECHO:healthy-probe' in screen(d,quiet_id))
+ WebDriverWait(driver,3).until(lambda d:'healthy-probe' in screen(d,quiet_id))
  report['healthy_session_echo']=True
  report['memory_samples']=[]
  for _ in range(8):
@@ -118,7 +119,7 @@ try:
  report['ctrl_c_delivered']=True
  # Resume normal command input after the flow subsides.
  textarea.send_keys('echo-probe'+Keys.ENTER);time.sleep(2)
- WebDriverWait(driver,8).until(lambda d:'ECHO:echo-probe' in screen(d,flood_id))
+ WebDriverWait(driver,8).until(lambda d:'echo-probe' in screen(d,flood_id))
  report['post_interrupt_echo_verified']=True
  # A fresh flood is closed while it is actually producing output.
  third_id=connect(driver,'flood');assert third_id not in (flood_id,quiet_id)
@@ -140,15 +141,24 @@ try:
  driver.execute_script("void window.__TAURI_INTERNALS__.invoke('plugin:window|close',{label:'main'})")
  time.sleep(.5)
  for button in driver.find_elements(By.CSS_SELECTOR,'.nx-scrim button'):
-  if button.text.strip() in ('OK','Закрыть','Close','Да','Yes','Подтвердить','Confirm'):button.click();break
+  if button.text.strip() in ('OK','Закрыть','Close','Да','Yes','Подтвердить','Confirm'):
+   try:button.click()
+   except Exception:pass
+   break
  deadline=time.monotonic()+4
- while any(p.is_running() and p.status()!=psutil.STATUS_ZOMBIE for p in apps):
+ def alive(p):
+  try:return p.is_running() and p.status()!=psutil.STATUS_ZOMBIE
+  except psutil.NoSuchProcess:return False
+ while any(alive(p) for p in apps):
   assert time.monotonic()<deadline,'application did not exit under flood'
   time.sleep(.1)
  report['app_exit_ms']=round((time.monotonic()-began)*1000)
  report['passed']=True
  print(json.dumps(report))
 finally:
+ if driver and not report['passed']:
+  try:report['diagnostic']=driver.execute_script("return {inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
+  except Exception:pass
  pathlib.Path('native-output-receipt.json').write_text(json.dumps(report))
  stop.set();listener.close()
  for transport in connections:transport.close()

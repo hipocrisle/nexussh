@@ -1132,7 +1132,7 @@ pub async fn ssh_connect(
         let expiry_manager=manager.clone();let expiry_id=sid.clone();let expiry_gate=gate.clone();
         tauri::async_runtime::spawn(async move {tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             let mut sessions=expiry_manager.sessions.lock().await;
-            if sessions.get(&expiry_id).is_some_and(|s|Arc::ptr_eq(&s.gate,&expiry_gate)){sessions.remove(&expiry_id);}
+            let removed=if sessions.get(&expiry_id).is_some_and(|s|Arc::ptr_eq(&s.gate,&expiry_gate)){sessions.remove(&expiry_id)}else{None};drop(sessions);drop(removed);
         });
         // Flush + seal the recording for this session (no-op if not recording).
         crate::history::finalize_session(&app_handle, &sid);

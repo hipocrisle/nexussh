@@ -959,7 +959,7 @@ export function TerminalView({
         if (pullMode) {
           pump = new TerminalOutputPump(async () => {const chunk=await sshRead(sessionId);if(chunk.recording_warning && !cancelled)setRecordingWarning(true);return chunk;},
             (bytes, done) => term.write(bytes, done), finish,
-            () => finish(pendingClosed ?? tRef.current("terminal.output_failed")), setOutputLimited);
+            () => finish(tRef.current("terminal.output_failed")), setOutputLimited);
           pump.start();
         } else if (pendingClosed !== null) finish(pendingClosed);
         const ur = await listen<{session_id:string}>("ssh-recording-warning", ({payload}) => {

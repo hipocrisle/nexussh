@@ -75,6 +75,11 @@ a newly overloaded tab took 78 ms on Windows and 91 ms on Linux. Closing the
 application during another fresh flood took 1,515 ms and 729 ms respectively.
 Owned test processes were cleaned up on both platforms.
 
+Both-platform application compilation, byte-buffer unit tests and the two
+production recording-method saturation/failure tests passed in `47080442817`.
+The recorder tests verify one failure notification, a healthy independent
+recorder and nonblocking finalization with a full queue.
+
 Eight one-second samples of the app and its WebView process tree stayed between
 535 and 559 MiB RSS on Windows, and 368 and 376 MiB PSS on Linux. CPU time grew by
 3.47 core-seconds over 8.19 wall-seconds on Windows and 4.31 over 8.24 on Linux.

@@ -132,7 +132,7 @@ try:
  for _ in range(8):
   processes=[]
   for parent in children:
-   try:processes+=psutil.Process(parent.pid).children(recursive=True)
+   try:processes+=[psutil.Process(parent.pid)]+psutil.Process(parent.pid).children(recursive=True)
    except psutil.Error:pass
   pss=0;cpu=0
   app_roots=[p for p in processes if p.name().lower() in ('nexussh','nexussh.exe')]
@@ -174,7 +174,7 @@ try:
  connect(driver,'flood');time.sleep(1)
  processes=[]
  for parent in children:
-  try:processes+=psutil.Process(parent.pid).children(recursive=True)
+  try:processes+=[psutil.Process(parent.pid)]+psutil.Process(parent.pid).children(recursive=True)
   except psutil.Error:pass
  apps=[p for p in processes if p.name().lower() in ('nexussh','nexussh.exe')];assert apps
  began=time.monotonic()

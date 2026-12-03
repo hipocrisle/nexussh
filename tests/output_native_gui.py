@@ -67,7 +67,7 @@ def wait_element(driver,css,timeout=12):
  return WebDriverWait(driver,timeout).until(lambda d:next((e for e in d.find_elements(By.CSS_SELECTOR,css) if e.is_displayed()),None))
 
 def screen(driver,id):
- return driver.execute_async_script("const id=arguments[0],done=arguments[1];import('/src/terminalBuffers.ts').then(m=>done(m.readTerminalScreen(id,50)),()=>done(''))",id)
+ return driver.execute_script("const root=[...document.querySelectorAll('[data-session-id]')].find(e=>e.dataset.sessionId===arguments[0]);return [...(root?.querySelectorAll('.xterm-rows > div')??[])].map(e=>e.textContent).join('\\n').replace(/\\u00a0/g,' ')",id)
 
 def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
@@ -178,7 +178,7 @@ try:
  print(json.dumps(report))
 finally:
  if driver and not report['passed']:
-  try:report['diagnostic']=driver.execute_script("return {body:document.body.innerText.slice(-6000),terminals:[...document.querySelectorAll('[data-session-id]')].map(e=>({id:e.dataset.sessionId,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})),inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
+  try:report['diagnostic']=driver.execute_script("return {origin:location.origin,body:document.body.innerText.slice(-6000),terminals:[...document.querySelectorAll('[data-session-id]')].map(e=>({id:e.dataset.sessionId,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})),inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
   except Exception:pass
  stop.set();listener.close()
  for transport in connections:transport.close()

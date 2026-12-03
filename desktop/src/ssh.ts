@@ -2,6 +2,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "./i18n";
+import { TerminalInputQueue } from "./terminalInputQueue";
+const inputQueues=new Map<string,TerminalInputQueue>();
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type { VpnNode } from "./vpn";
 import { vaultGet, hostKeyDataKey } from "./vault";
@@ -188,11 +190,12 @@ export async function tcpPing(
   return invoke<number>("tcp_ping", { host, port, timeoutMs });
 }
 
-export async function sshSend(sessionId: string, data: Uint8Array): Promise<void> {
-  await invoke("ssh_send", {
-    sessionId,
-    data: Array.from(data),
-  });
+export async function sshSend(sessionId:string,data:Uint8Array):Promise<void>{
+  if(data.length===1 && data[0]===3){inputQueues.get(sessionId)?.cancel();await invoke("ssh_send",{sessionId,data:[3]});return;}
+  let queue=inputQueues.get(sessionId);
+  if(!queue){queue=new TerminalInputQueue(bytes=>invoke("ssh_send",{sessionId,data:Array.from(bytes)}));inputQueues.set(sessionId,queue);}
+  const generation=queue.generation;
+  for(let offset=0;offset<data.length;offset+=8192){if(queue.generation!==generation)throw new Error("Terminal input cancelled");await queue.enqueue(data.subarray(offset,offset+8192));}
 }
 
 export async function sshResize(
@@ -204,6 +207,7 @@ export async function sshResize(
 }
 
 export async function sshDisconnect(sessionId: string): Promise<void> {
+  inputQueues.get(sessionId)?.stop();inputQueues.delete(sessionId);
   await invoke("ssh_disconnect", { sessionId });
 }
 
@@ -214,7 +218,7 @@ export async function sshDisconnect(sessionId: string): Promise<void> {
  * mikrotik, …) drop their prelogin banner into the void before the JS
  * listener has finished attaching.
  */
-export async function sshReady(sessionId: string): Promise<void> {
+export async function sshReady(sessionId: string): Promise<boolean> {
   // ⛔ Вкладка может сказать «слушаю» раньше, чем движок успел завести
   // сессию: она возникает до того, как подключение заведено. Один отказ
   // «сессия не найдена» тут ничего не значит, а вот бросить после него —
@@ -223,8 +227,7 @@ export async function sshReady(sessionId: string): Promise<void> {
   // повторяем — коротко и несколько раз.
   for (let attempt = 0; ; attempt++) {
     try {
-      await invoke("ssh_ready", { sessionId });
-      return;
+      return await invoke<boolean>("ssh_ready", { sessionId });
     } catch (e) {
       const missing = String(e).toLowerCase().includes("not found")
         || String(e).toLowerCase().includes("не найдена");
@@ -265,3 +268,6 @@ export async function localConnect(
   const used = await invoke<string>("local_connect", { sessionId, shell, cols, rows, elevated });
   return { sessionId, shell: used };
 }
+
+export interface OutputChunk {data:number[];closed:string|null;recording_warning:boolean;}
+export function sshRead(sessionId:string):Promise<OutputChunk>{return invoke("ssh_read",{sessionId});}

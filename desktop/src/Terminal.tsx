@@ -15,9 +15,12 @@ import {
   sshResize,
   sshDisconnect,
   sshReady,
+  sshRead,
   onSshData,
   onSshClosed,
 } from "./ssh";
+import { TerminalOutputPump } from "./terminalOutputPump";
+import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "./settings/settings-store";
 import { THEMES, xtermThemeOf } from "./settings/themes";
 import { fontStackOf } from "./settings/fonts";
@@ -94,6 +97,10 @@ export function TerminalView({
   // ── In-terminal find (Ctrl+F / 🔍 button) ──────────────────────────────
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const [outputWarning,setOutputWarning]=useState(false);
+  const [inputWarning,setInputWarning]=useState(false);
+  const [outputLimited, setOutputLimited] = useState(false);
+  const [recordingWarning, setRecordingWarning] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findInfo, setFindInfo] = useState<{ idx: number; count: number }>({
@@ -278,7 +285,7 @@ export function TerminalView({
     // WebView exposes it. Older WebKitGTK returns undefined → assume desktop.
     const mem = (navigator as { deviceMemory?: number }).deviceMemory;
     const scrollbackLines =
-      mem !== undefined && mem < 4 ? 30_000 : 100_000;
+      mem !== undefined && mem < 4 ? 2_000 : 10_000;
 
     const term = new Terminal({
       theme: xtermThemeOf(initialTheme),
@@ -821,7 +828,7 @@ export function TerminalView({
     const esc = (s: string) =>
       s.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\x1b/g, "\\e");
     const send = (s: string) => {
-      if (s) sshSend(sessionId, new TextEncoder().encode(s)).catch(console.error);
+      if(s)sshSend(sessionId,new TextEncoder().encode(s)).catch(()=>{if(!closedRef.current)setInputWarning(true);});
     };
     // Диагностика ввода — ПАССИВНАЯ, на всех системах. Ничего не блокирует.
     // Повод: на Linux кириллица уходит нарастающим хвостом ("выыкыклыключ"),
@@ -911,6 +918,19 @@ export function TerminalView({
 
     let unlistenData: (() => void) | undefined;
     let unlistenClosed: (() => void) | undefined;
+    let unlistenRecording: (() => void) | undefined;
+    let pump: TerminalOutputPump | undefined;
+    let pullMode: boolean | null = null;
+    let pendingClosed: string | null = null;
+    let finished = false;
+    const finish = (reason: string) => {
+      if (finished || cancelled) return;
+      finished = true; closedRef.current = true; setOutputLimited(false);
+      const msg = tRef.current("terminal.session_closed", {reason});
+      term.writeln(`\r\n\x1b[33m[${msg}]\x1b[0m`);
+      term.writeln(`\x1b[2m[${tRef.current("terminal.enter_reconnect")}]\x1b[0m`);
+      onSessionClosed?.(reason);
+    };
     // Attach BOTH event listeners before telling the backend it's safe to
     // emit (otherwise fast servers like Keenetic drop their prelogin banner
     // — backend buffers between ssh_connect and ssh_ready).
@@ -918,20 +938,13 @@ export function TerminalView({
     (async () => {
       const [ud, uc] = await Promise.all([
         onSshData((ev) => {
-          if (ev.session_id !== sessionId) return;
+          if (ev.session_id !== sessionId || pullMode === true || cancelled) return;
           term.write(new Uint8Array(ev.data));
         }),
         onSshClosed((ev) => {
           if (ev.session_id !== sessionId) return;
-          const msg = tRef.current("terminal.session_closed", { reason: ev.reason });
-          term.writeln(`\r\n\x1b[33m[${msg}]\x1b[0m`);
-          term.writeln(`\x1b[2m[${tRef.current("terminal.enter_reconnect")}]\x1b[0m`);
-          closedRef.current = true;
-          // Grab focus so the Enter-to-reconnect keypress lands on this term
-          // even if focus had drifted when the session dropped. Not on mobile —
-          // that would pop the keyboard on every disconnect.
-          if (!isMobileRef.current) term.focus();
-          onSessionClosed?.(ev.reason);
+          pendingClosed = ev.reason;
+          if (pullMode === false) finish(ev.reason);
         }),
       ]);
       if (cancelled) {
@@ -942,7 +955,18 @@ export function TerminalView({
       unlistenData = ud;
       unlistenClosed = uc;
       try {
-        await sshReady(sessionId);
+        pullMode = await sshReady(sessionId);
+        if (cancelled) return;
+        if (pullMode) {
+          pump = new TerminalOutputPump(async () => {const chunk=await sshRead(sessionId);if(chunk.recording_warning && !cancelled)setRecordingWarning(true);return chunk;},
+            (bytes, done) => term.write(bytes, done), finish,
+            () => {if(!cancelled)setOutputWarning(true);finish(tRef.current("terminal.output_failed"));}, setOutputLimited);
+          pump.start();
+        } else if (pendingClosed !== null) finish(pendingClosed);
+        const ur = await listen<{session_id:string}>("ssh-recording-warning", ({payload}) => {
+          if(payload.session_id === sessionId && !cancelled) setRecordingWarning(true);
+        });
+        if(cancelled) ur(); else unlistenRecording=ur;
       } catch (e) {
         console.error("ssh_ready failed:", e);
       }
@@ -954,6 +978,8 @@ export function TerminalView({
 
     return () => {
       cancelled = true;
+      pump?.stop();
+      unlistenRecording?.();
       window.removeEventListener("resize", onWinResize);
       containerRef.current?.removeEventListener("wheel", wheelHandler, true as any);
       containerRef.current?.removeEventListener("mousedown", mousedownHandler);
@@ -1102,6 +1128,12 @@ export function TerminalView({
       className="relative w-full h-full"
       style={{ display: visible ? "block" : "none", minHeight: 0 }}
     >
+      {(outputLimited || recordingWarning || inputWarning || outputWarning) && <div role="status" className="absolute top-0 right-1 z-30 rounded bg-amber-950 text-amber-100 px-2 py-1 text-xs">
+        {outputWarning?t("terminal.output_failed"):inputWarning?t("terminal.input_overloaded"):recordingWarning ? t("terminal.recording_overloaded") : t("terminal.output_limited")}
+        <button className="ml-2 underline" onClick={() => sshSend(sessionId,new Uint8Array([3])).catch(console.error)}>Ctrl+C</button>
+        <button className="ml-2 underline" onClick={() => sshDisconnect(sessionId).catch(console.error)}>{t("terminal.force_disconnect")}</button>
+      </div>}
+
       <div
         ref={containerRef}
         className="w-full h-full"

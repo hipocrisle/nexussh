@@ -15,6 +15,8 @@ pub use local::run_pty_bridge;
 mod localfs;
 mod sftp;
 mod ssh;
+mod ssh_flow;
+mod terminal_output;
 mod ssh_config;
 mod sshlog;
 mod tunnel;
@@ -271,6 +273,7 @@ pub fn run() {
             ssh::ssh_resize,
             ssh::ssh_disconnect,
             ssh::ssh_ready,
+            ssh::ssh_read,
             ssh::known_hosts_to_vault,
             ssh::known_hosts_from_vault,
             sftp::sftp_connect,

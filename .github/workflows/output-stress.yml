@@ -117,12 +117,14 @@ jobs:
         if: inputs.native_run == ''
         with:
           name: owned-native-tools-${{ matrix.os }}
+          include-hidden-files: true
           path: .native-owned/
           retention-days: 3
       - uses: actions/download-artifact@v4
         if: inputs.native_run != ''
         with:
           name: owned-native-tools-${{ matrix.os }}
+          include-hidden-files: true
           path: .native-owned/
           run-id: ${{ inputs.native_run }}
           github-token: ${{ github.token }}

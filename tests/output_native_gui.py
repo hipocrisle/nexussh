@@ -68,7 +68,9 @@ def connect(driver,name):
  wait_element(driver,'button[title="New tab — Ctrl+T"]').click()
  field=wait_element(driver,'input[placeholder*="IP"],input[placeholder*="host or"]');field.send_keys('127.0.0.1');port_field=wait_element(driver,'input[inputmode="numeric"]');port_field.clear();port_field.send_keys(str(port));field.send_keys(Keys.ENTER)
  login=wait_element(driver,'input[placeholder="логин"],input[placeholder="login"]');login.send_keys(name)
- password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');password.send_keys(Keys.ENTER)
+ password=wait_element(driver,'input[type="password"]');password.send_keys('fixture');time.sleep(.1)
+ buttons=[b for b in driver.find_elements(By.CSS_SELECTOR,'button') if b.is_displayed() and b.text.strip() in ('Connect','Подключить')]
+ assert buttons;buttons[-1].click()
  # First connection follows the application's real TOFU confirmation.
  deadline=time.monotonic()+20
  while time.monotonic()<deadline:
@@ -170,7 +172,7 @@ try:
  print(json.dumps(report))
 finally:
  if driver and not report['passed']:
-  try:report['diagnostic']=driver.execute_script("return {inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
+  try:report['diagnostic']=driver.execute_script("return {body:document.body.innerText.slice(-6000),terminals:[...document.querySelectorAll('[data-session-id]')].map(e=>({id:e.dataset.sessionId,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})),inputs:[...document.querySelectorAll('input')].map(e=>({type:e.type,placeholder:e.placeholder,width:e.getBoundingClientRect().width})),modal:[...document.querySelectorAll('.nx-scrim')].map(e=>e.innerText.slice(0,1500))}")
   except Exception:pass
  stop.set();listener.close()
  for transport in connections:transport.close()

@@ -22,7 +22,7 @@ export class TerminalOutputPump {
       const next = () => {
         if (this.stopped) return;
         if (chunk.closed !== null) { this.stop(); this.closed(chunk.closed); }
-        else this.schedule(chunk.data.length ? 8 : 24);
+        else this.schedule(chunk.data.length ? 8 : 0);
       };
       if (chunk.data.length) this.write(new Uint8Array(chunk.data), next);
       else next();

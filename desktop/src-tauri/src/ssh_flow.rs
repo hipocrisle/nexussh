@@ -9,9 +9,8 @@ pub enum SessionCommand {
 }
 
 #[async_trait::async_trait]
-pub trait Output:Send+Sync {async fn room(&self)->bool;async fn push(&self,bytes:&[u8])->Result<(),()>;}
+pub trait Output:Send+Sync {async fn room(&self)->bool;async fn push(&self,bytes:&[u8])->Result<(),()>;async fn wake(&self){tokio::time::sleep(std::time::Duration::from_millis(8)).await;}}
 pub async fn run<H:client::Handler,O:Output>(channel:&mut russh::Channel<client::Msg>,rx:&mut mpsc::Receiver<SessionCommand>,session:&client::Handle<H>,output:O,ka_interval:std::time::Duration,interrupt:Arc<Notify>)->String {
-    let mut output_tick=tokio::time::interval(std::time::Duration::from_millis(8));
     // Explicit application-level keepalive. russh's built-in client keepalive
     // timer didn't keep VPN-tunnelled (WS-proxied) sessions alive in practice,
     // so we drive it ourselves: every 25s send keepalive@openssh.com (want_reply)
@@ -53,7 +52,7 @@ pub async fn run<H:client::Handler,O:Output>(channel:&mut russh::Channel<client:
                     }
                 }
             }
-            _ = output_tick.tick() => {}
+            _ = output.wake(), if !room => {}
             msg = channel.wait(), if room => {
                 let Some(msg) = msg else { return "server closed channel".into(); };
                 match msg {

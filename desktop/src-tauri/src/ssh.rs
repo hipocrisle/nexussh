@@ -300,6 +300,7 @@ pub(crate) struct ActiveSession {
     gate: Arc<Mutex<OutputGate>>,
     stop: Option<Arc<tokio::sync::Notify>>,
     interrupt: Option<Arc<tokio::sync::Notify>>,
+    output_changed: Arc<tokio::sync::Notify>,
     /// Transport backing this session (built-in xray sidecar, a shared corp-VPN
     /// tunnel reference, or none for a direct connection). Held here so it's
     /// torn down / released when the session is removed.
@@ -328,7 +329,7 @@ impl SessionManager {
     ) {
         self.sessions.lock().await.insert(
             session_id,
-            ActiveSession { sender, gate, stop: None, interrupt: None, _transport: crate::vpn::TransportHold::None },
+            ActiveSession { sender, gate, stop: None, interrupt: None, output_changed: Arc::new(tokio::sync::Notify::new()), _transport: crate::vpn::TransportHold::None },
         );
     }
 
@@ -1081,12 +1082,13 @@ pub async fn ssh_connect(
     let gate = Arc::new(Mutex::new(OutputGate::Pull(Default::default())));
     let stop=Arc::new(tokio::sync::Notify::new());
     let interrupt=Arc::new(tokio::sync::Notify::new());
+    let output_changed=Arc::new(tokio::sync::Notify::new());
     state.sessions.lock().await.insert(
         session_id.clone(),
         ActiveSession {
             sender: tx.clone(),
             gate: gate.clone(),
-            stop: Some(stop.clone()), interrupt: Some(interrupt.clone()),
+            stop: Some(stop.clone()), interrupt: Some(interrupt.clone()), output_changed:output_changed.clone(),
             _transport: transport_hold,
         },
     );
@@ -1122,12 +1124,13 @@ pub async fn ssh_connect(
             &mut rx,
             &session,
             gate.clone(),
-            ka, interrupt.clone(),
+            ka, interrupt.clone(), output_changed.clone(),
         )
         ;
         let close_reason=tokio::select!{biased; _=stop.notified()=>"user disconnected".to_string(), result=operation=>result};
         let _=tokio::time::timeout(std::time::Duration::from_millis(200),session.disconnect(Disconnect::ByApplication,"session ended","en")).await;
         { let mut g=gate.lock().await; if let OutputGate::Pull(b)=&mut *g { b.closed=Some(close_reason.clone()); } }
+        output_changed.notify_one();
         // Retain a bounded tail until consumed. An absent frontend cannot leak it forever.
         let expiry_manager=manager.clone();let expiry_id=sid.clone();let expiry_gate=gate.clone();
         tauri::async_runtime::spawn(async move {tokio::time::sleep(std::time::Duration::from_secs(30)).await;
@@ -1160,14 +1163,15 @@ pub(crate) struct ClosedEvent {
     pub(crate) reason: String,
 }
 
-struct AppOutput {app:AppHandle,sid:String,gate:Arc<Mutex<OutputGate>>}
+struct AppOutput {app:AppHandle,sid:String,gate:Arc<Mutex<OutputGate>>,changed:Arc<tokio::sync::Notify>}
 #[async_trait::async_trait]
 impl crate::ssh_flow::Output for AppOutput {
     async fn room(&self)->bool{let g=self.gate.lock().await;matches!(&*g,OutputGate::Pull(b) if b.room())}
-    async fn push(&self,bytes:&[u8])->Result<(),()>{crate::history::record_output(&self.app,&self.sid,bytes);let mut g=self.gate.lock().await;if let OutputGate::Pull(b)=&mut *g{b.push(bytes)}else{Err(())}}
+    async fn push(&self,bytes:&[u8])->Result<(),()>{crate::history::record_output(&self.app,&self.sid,bytes);let result={let mut g=self.gate.lock().await;if let OutputGate::Pull(b)=&mut *g{b.push(bytes)}else{Err(())}};self.changed.notify_one();result}
+    async fn wake(&self){self.changed.notified().await;}
 }
-async fn run_session_loop(app:&AppHandle,sid:&str,channel:&mut russh::Channel<client::Msg>,rx:&mut mpsc::Receiver<SessionCommand>,session:&client::Handle<TofuHandler>,gate:Arc<Mutex<OutputGate>>,ka_interval:std::time::Duration,interrupt:Arc<tokio::sync::Notify>)->String{
-    crate::ssh_flow::run(channel,rx,session,AppOutput{app:app.clone(),sid:sid.into(),gate},ka_interval,interrupt).await
+async fn run_session_loop(app:&AppHandle,sid:&str,channel:&mut russh::Channel<client::Msg>,rx:&mut mpsc::Receiver<SessionCommand>,session:&client::Handle<TofuHandler>,gate:Arc<Mutex<OutputGate>>,ka_interval:std::time::Duration,interrupt:Arc<tokio::sync::Notify>,changed:Arc<tokio::sync::Notify>)->String{
+    crate::ssh_flow::run(channel,rx,session,AppOutput{app:app.clone(),sid:sid.into(),gate,changed},ka_interval,interrupt).await
 }
 
 #[tauri::command]
@@ -1251,8 +1255,12 @@ pub async fn ssh_disconnect(state:State<'_,Arc<SessionManager>>,session_id:Strin
 pub struct OutputChunk {data:Vec<u8>,closed:Option<String>,pending:usize,recording_warning:bool}
 #[tauri::command]
 pub async fn ssh_read(app:AppHandle,state:State<'_,Arc<SessionManager>>,session_id:String)->Result<OutputChunk,SshError>{
-    let gate={let sessions=state.sessions.lock().await;sessions.get(&session_id).map(|s|s.gate.clone()).ok_or_else(||SshError::SessionNotFound(session_id.clone()))?};
+    let (gate,changed)={let sessions=state.sessions.lock().await;let s=sessions.get(&session_id).ok_or_else(||SshError::SessionNotFound(session_id.clone()))?;(s.gate.clone(),s.output_changed.clone())};
     let mut g=gate.lock().await;
-    if let OutputGate::Pull(b)=&mut *g {let data=b.take();let closed=if b.empty(){b.closed.clone()}else{None};Ok(OutputChunk{data,closed,pending:b.len(),recording_warning:app.state::<crate::history::HistoryState>().recording_failed(&session_id)})}
-    else{Err(SshError::Other("Session uses legacy output".into()))}
+    if matches!(&*g,OutputGate::Pull(b) if b.empty() && b.closed.is_none()) {
+        drop(g);let _=tokio::time::timeout(std::time::Duration::from_millis(100),changed.notified()).await;g=gate.lock().await;
+    }
+    let chunk=if let OutputGate::Pull(b)=&mut *g {let data=b.take();let closed=if b.empty(){b.closed.clone()}else{None};Ok(OutputChunk{data,closed,pending:b.len(),recording_warning:app.state::<crate::history::HistoryState>().recording_failed(&session_id)})}
+    else{Err(SshError::Other("Session uses legacy output".into()))};
+    drop(g);if chunk.as_ref().is_ok_and(|c|!c.data.is_empty()){changed.notify_one();}chunk
 }

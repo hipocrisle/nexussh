@@ -264,5 +264,5 @@ export async function localConnect(
   return { sessionId, shell: used };
 }
 
-export interface OutputChunk {data:number[];closed:string|null;}
+export interface OutputChunk {data:number[];closed:string|null;recording_warning:boolean;}
 export function sshRead(sessionId:string):Promise<OutputChunk>{return invoke("ssh_read",{sessionId});}

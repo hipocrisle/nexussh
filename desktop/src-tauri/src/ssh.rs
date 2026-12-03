@@ -1321,11 +1321,11 @@ pub async fn ssh_disconnect(state:State<'_,Arc<SessionManager>>,session_id:Strin
     Ok(())
 }
 #[derive(Serialize)]
-pub struct OutputChunk {data:Vec<u8>,closed:Option<String>,pending:usize}
+pub struct OutputChunk {data:Vec<u8>,closed:Option<String>,pending:usize,recording_warning:bool}
 #[tauri::command]
-pub async fn ssh_read(state:State<'_,Arc<SessionManager>>,session_id:String)->Result<OutputChunk,SshError>{
+pub async fn ssh_read(app:AppHandle,state:State<'_,Arc<SessionManager>>,session_id:String)->Result<OutputChunk,SshError>{
     let gate={let sessions=state.sessions.lock().await;sessions.get(&session_id).map(|s|s.gate.clone()).ok_or_else(||SshError::SessionNotFound(session_id.clone()))?};
     let mut g=gate.lock().await;
-    if let OutputGate::Pull(b)=&mut *g {let data=b.take();let closed=if b.empty(){b.closed.clone()}else{None};Ok(OutputChunk{data,closed,pending:b.len()})}
+    if let OutputGate::Pull(b)=&mut *g {let data=b.take();let closed=if b.empty(){b.closed.clone()}else{None};Ok(OutputChunk{data,closed,pending:b.len(),recording_warning:app.state::<crate::history::HistoryState>().recording_failed(&session_id)})}
     else{Err(SshError::Other("Session uses legacy output".into()))}
 }

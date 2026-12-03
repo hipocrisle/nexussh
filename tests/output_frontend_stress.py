@@ -4,9 +4,9 @@ from playwright.sync_api import sync_playwright
 root=pathlib.Path(__file__).resolve().parents[1]
 fixture=root/'desktop/.output-stress.html'
 fixture.write_text('''<!doctype html><link rel="stylesheet" href="/node_modules/@xterm/xterm/css/xterm.css"><button id="switch">Switch tab</button><button id="interrupt">Ctrl+C</button><button id="close">Close overloaded tab</button><div id="one" style="width:900px;height:400px"></div><div id="two" style="width:900px;height:200px"></div><script type="module">
-import {Terminal} from '/node_modules/@xterm/xterm/lib/xterm.js';
+import {Terminal} from '@xterm/xterm';
 import {TerminalOutputPump} from '/src/terminalOutputPump.ts';
-const term=new Terminal({cols:100,rows:24,scrollback:10000}),other=new Terminal({cols:100,rows:10,scrollback:1000});term.open(document.querySelector('#one'));other.open(document.querySelector('#two'));
+window.TerminalClass=Terminal;const term=new Terminal({cols:100,rows:24,scrollback:10000}),other=new Terminal({cols:100,rows:10,scrollback:1000});term.open(document.querySelector('#one'));other.open(document.querySelector('#two'));
 let source=new Uint8Array(), mode='', stopped=false, queue=0,maxQueue=0,writes=0,active=0,maxActive=0,bytes=0,pressure=false,heartbeat=0,maxLag=0,last=performance.now(),switched=false,interrupted=false,closed=false;
 const beat=setInterval(()=>{let now=performance.now();maxLag=Math.max(maxLag,now-last);last=now;heartbeat++;},20);
 const producer=setInterval(()=>{if(!stopped){queue=Math.min(1048576,queue+65536);maxQueue=Math.max(maxQueue,queue)}},1);
@@ -39,7 +39,7 @@ try:
         end=page.evaluate('window.stats()');assert end['maxActive']==1 and end['maxQueue']<=1048576 and end['maxLag']<1000 and end['bytes']>1024*1024 and not end['failure']
         assert end['interrupted'] and end['heartbeat']>100
         # UTF-8/ANSI state across one-byte writes, using real xterm.
-        exact=page.evaluate('''async()=>{const {Terminal}=await import('/node_modules/@xterm/xterm/lib/xterm.js');const t=new Terminal({cols:80,rows:24});const data=new TextEncoder().encode('\\x1b[32mПривет 世界\\x1b[0m');for(const byte of data)await new Promise(r=>t.write(new Uint8Array([byte]),r));const text=t.buffer.active.getLine(0).translateToString(true);t.dispose();return text}''')
+        exact=page.evaluate('''async()=>{const t=new window.TerminalClass({cols:80,rows:24});const data=new TextEncoder().encode('\\x1b[32mПривет 世界\\x1b[0m');for(const byte of data)await new Promise(r=>t.write(new Uint8Array([byte]),r));const text=t.buffer.active.getLine(0).translateToString(true);t.dispose();return text}''')
         assert exact=='Привет 世界'
         page.locator('#close').click(timeout=1500);assert page.evaluate('window.stats().closed')
         browser.close()

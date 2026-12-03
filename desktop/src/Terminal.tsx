@@ -956,7 +956,7 @@ export function TerminalView({
         pullMode = await sshReady(sessionId);
         if (cancelled) return;
         if (pullMode) {
-          pump = new TerminalOutputPump(() => sshRead(sessionId),
+          pump = new TerminalOutputPump(async () => {const chunk=await sshRead(sessionId);if(chunk.recording_warning && !cancelled)setRecordingWarning(true);return chunk;},
             (bytes, done) => term.write(bytes, done), finish,
             () => finish(pendingClosed ?? tRef.current("terminal.output_failed")), setOutputLimited);
           pump.start();

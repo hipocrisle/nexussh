@@ -1,5 +1,7 @@
 name: SSH output resilience
 on:
+  push:
+    branches: [fix/ssh-output-backpressure]
   workflow_dispatch:
 permissions:
   contents: read

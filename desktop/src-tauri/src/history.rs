@@ -933,6 +933,7 @@ impl HistoryState {
         Ok(())
     }
 
+    pub fn recording_failed(&self,id:&str)->bool{self.recorders.lock().unwrap().get(id).is_some_and(|h|h.failed.load(Ordering::Relaxed))}
     fn record(&self,session_id:&str,bytes:&[u8])->bool {
         let handle=self.recorders.lock().unwrap().get(session_id).cloned();
         let Some(h)=handle else{return false;};

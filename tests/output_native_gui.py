@@ -32,7 +32,8 @@ def serve(sock):
     try:
      data=channel.recv(8192)
      if not data:return
-     if b'\x03' in data:remote.halt.set();
+     if b'\x03' in data:
+      remote.halt.set()
       if remote.name=='flood':interrupted.set()
       channel.sendall(b'\r\nRECOVERED\r\n')
      else:channel.sendall(data)

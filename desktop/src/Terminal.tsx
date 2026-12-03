@@ -97,6 +97,7 @@ export function TerminalView({
   // ── In-terminal find (Ctrl+F / 🔍 button) ──────────────────────────────
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const [outputWarning,setOutputWarning]=useState(false);
   const [inputWarning,setInputWarning]=useState(false);
   const [outputLimited, setOutputLimited] = useState(false);
   const [recordingWarning, setRecordingWarning] = useState(false);
@@ -959,7 +960,7 @@ export function TerminalView({
         if (pullMode) {
           pump = new TerminalOutputPump(async () => {const chunk=await sshRead(sessionId);if(chunk.recording_warning && !cancelled)setRecordingWarning(true);return chunk;},
             (bytes, done) => term.write(bytes, done), finish,
-            () => finish(tRef.current("terminal.output_failed")), setOutputLimited);
+            () => {if(!cancelled)setOutputWarning(true);finish(tRef.current("terminal.output_failed"));}, setOutputLimited);
           pump.start();
         } else if (pendingClosed !== null) finish(pendingClosed);
         const ur = await listen<{session_id:string}>("ssh-recording-warning", ({payload}) => {
@@ -1127,8 +1128,8 @@ export function TerminalView({
       className="relative w-full h-full"
       style={{ display: visible ? "block" : "none", minHeight: 0 }}
     >
-      {(outputLimited || recordingWarning || inputWarning) && <div role="status" className="absolute top-0 right-1 z-30 rounded bg-amber-950 text-amber-100 px-2 py-1 text-xs">
-        {inputWarning?t("terminal.input_overloaded"):recordingWarning ? t("terminal.recording_overloaded") : t("terminal.output_limited")}
+      {(outputLimited || recordingWarning || inputWarning || outputWarning) && <div role="status" className="absolute top-0 right-1 z-30 rounded bg-amber-950 text-amber-100 px-2 py-1 text-xs">
+        {outputWarning?t("terminal.output_failed"):inputWarning?t("terminal.input_overloaded"):recordingWarning ? t("terminal.recording_overloaded") : t("terminal.output_limited")}
         <button className="ml-2 underline" onClick={() => sshSend(sessionId,new Uint8Array([3])).catch(console.error)}>Ctrl+C</button>
         <button className="ml-2 underline" onClick={() => sshDisconnect(sessionId).catch(console.error)}>{t("terminal.force_disconnect")}</button>
       </div>}

@@ -13,6 +13,8 @@ use tracing_subscriber::layer::{Context, Layer};
 const CAP: usize = 400;
 
 static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+// Transport milestones must survive output from already connected terminals.
+static TRANSPORT_LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 struct LineVisitor(String);
 impl Visit for LineVisitor {
@@ -46,6 +48,7 @@ impl<S: tracing::Subscriber> Layer<S> for RingLayer {
 /// Drop everything — called at the start of a connect so the captured trace is
 /// just that attempt.
 pub fn clear() {
+    TRANSPORT_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Ok(mut q) = LOG.lock() {
         q.clear();
     }
@@ -54,10 +57,9 @@ pub fn clear() {
 /// Application diagnostics, independent of third-party tracing filters.
 /// Callers must supply metadata only, never auth arguments or packet bodies.
 pub fn note(line: String) {
-    if let Ok(mut q) = LOG.lock() {
-        if q.len() >= CAP { q.pop_front(); }
-        q.push_back(format!(" INFO nexussh::transport: {line}"));
-    }
+    let mut q = TRANSPORT_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= 64 { q.pop_front(); }
+    q.push_back(format!(" INFO nexussh::transport: {line}"));
 }
 
 /// The last `n` captured lines, newest last.
@@ -74,5 +76,29 @@ pub fn tail(n: usize) -> String {
 /// connect) so it can be shown / shared.
 #[tauri::command]
 pub fn ssh_debug_log() -> String {
-    tail(200)
+    let transport = TRANSPORT_LOG.lock().unwrap_or_else(|e| e.into_inner())
+        .iter().cloned().collect::<Vec<_>>().join("\n");
+    format!("{transport}\n--- protocol events (may include other sessions) ---\n{}", tail(200))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::prelude::*;
+
+    #[test]
+    fn transport_notes_survive_other_sessions_flood_and_remain_bounded() {
+        clear();
+        note("attempt=test route=xray-socks phase=socks-connect".into());
+        let subscriber = tracing_subscriber::registry().with(RingLayer);
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..1000 { tracing::debug!("other session data event {i}"); }
+        });
+        let log = ssh_debug_log();
+        assert!(log.contains("attempt=test route=xray-socks"));
+        assert!(LOG.lock().unwrap().len() <= CAP);
+        for i in 0..100 { note(format!("milestone={i}")); }
+        assert_eq!(TRANSPORT_LOG.lock().unwrap().len(), 64);
+        assert!(ssh_debug_log().contains("milestone=99"));
+    }
 }

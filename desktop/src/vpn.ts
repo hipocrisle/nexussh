@@ -4,6 +4,7 @@
 // chosen node into a local SOCKS proxy that flagged SSH hosts dial through.
 
 import { invoke } from "@tauri-apps/api/core";
+import i18n from "./i18n";
 import { vaultGet, vaultSet, vaultDelete } from "./vault";
 
 // Mirrors the Rust VpnNode (serde snake_case).
@@ -123,9 +124,11 @@ export async function resolveExitWithSecret(
 ): Promise<VpnNode | undefined> {
   const node = resolveExit(profile, exit);
   if (!node) return undefined;
-  if (node.uuid) return node; // legacy inline (pre-migration)
+  if (node.uuid?.trim()) return node; // legacy inline (pre-migration)
   const sec = await getVpnSecret(profile.id);
-  return { ...node, uuid: sec.uuids[node.tag] ?? "" };
+  const uuid = sec.uuids[node.tag]?.trim();
+  if (!uuid) throw new Error(i18n.t("app.vpn_exit_failed"));
+  return { ...node, uuid };
 }
 
 /** Move any inline xray secrets from localStorage into the vault (idempotent).
@@ -247,7 +250,8 @@ export function resolveExit(profile: VpnProfile, exit?: string | null): VpnNode 
   if (!profile.nodes.length) return undefined;
   if (exit && exit !== "auto") {
     const found = profile.nodes.find((n) => n.tag === exit);
-    if (found) return found;
+    // A pinned exit must never silently become another country/protocol.
+    return found;
   }
   const auto = profile.nodes.find((n) => /авто|auto/i.test(n.tag));
   return auto ?? profile.nodes[0];

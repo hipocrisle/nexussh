@@ -913,15 +913,28 @@ async fn observed_handshake(
         socket.local_addr().ok(), socket.peer_addr().ok(), socket.nodelay().ok()
     ));
     let (socket, probe) = crate::ssh_transport::Observed::new(socket);
-    let started = std::time::Instant::now();
+    // The outer deadline cancels this future. Report counters on cancellation
+    // too; otherwise precisely the hanging handshake loses its evidence.
+    struct Report {
+        probe: crate::ssh_transport::Probe,
+        started: std::time::Instant,
+        outcome: Option<bool>,
+    }
+    impl Drop for Report {
+        fn drop(&mut self) {
+            let snapshot = self.probe.finish();
+            crate::sshlog::note(format!(
+                "handshake_ok={:?} cancelled={} elapsed_ms={} received={} sent={} server_id={} eof={} io_error={:?}",
+                self.outcome, self.outcome.is_none(), self.started.elapsed().as_millis(),
+                snapshot.received, snapshot.sent, snapshot.server_id, snapshot.eof, snapshot.io_error
+            ));
+        }
+    }
+    let mut report = Report { probe, started: std::time::Instant::now(), outcome: None };
     let result = client::connect_stream(config, socket, handler).await;
-    // Nothing from authentication/shell traffic is retained or counted.
-    let snapshot = probe.finish();
-    crate::sshlog::note(format!(
-        "handshake_ok={} elapsed_ms={} received={} sent={} server_id={} eof={} io_error={:?}",
-        result.is_ok(), started.elapsed().as_millis(), snapshot.received,
-        snapshot.sent, snapshot.server_id, snapshot.eof, snapshot.io_error
-    ));
+    report.outcome = Some(result.is_ok());
+    // Freeze before authentication; credentials/terminal data are never counted.
+    drop(report);
     result
 }
 
@@ -993,10 +1006,18 @@ pub async fn ssh_connect(
     // dead host fails fast instead of hanging for minutes. Separate from the
     // post-connect keepalive timeout configured above.
     let timeout = establish_timeout(&args);
+    let phase = std::sync::atomic::AtomicUsize::new(0);
+    let phases = ["transport-start", "system-vpn-start", "corporate-vpn-start", "xray-start", "xray-socks-ready", "socks-connect", "ssh-identification-and-kex", "tcp-and-ssh-handshake"];
+    let route = if args.l2tp.is_some() { "system-l2tp" }
+        else if args.corp_vpn.is_some() { "openconnect-socks" }
+        else if args.vpn.is_some() { "xray-socks" } else { "direct" };
+    crate::sshlog::note(format!("attempt={session_id} route={route} target={}:{} timeout_s={}",
+        args.host, args.port, timeout.as_secs()));
     let establish = async {
         if let Some(l2) = &args.l2tp {
             // Bring up the SHARED system L2TP/IPsec VPN, then connect DIRECT — the
             // OS routes the host over the (split-tunnel) VPN. No SOCKS.
+            phase.store(1, std::sync::atomic::Ordering::Relaxed);
             let guard = crate::l2tp::acquire_system_vpn(
                 &app,
                 &l2.profile,
@@ -1012,30 +1033,46 @@ pub async fn ssh_connect(
             // Acquire the SHARED corp tunnel (established once per profile, reused
             // by every host on it). On first/failed bring-up this returns
             // openconnect's OWN reason (auth/cert/DNS) — not "host unreachable".
+            phase.store(2, std::sync::atomic::Ordering::Relaxed);
             let guard = crate::vpn::acquire_tunnel(&app, &corp.profile, &corp.password)
                 .await
                 .map_err(SshError::Other)?;
             let proxy = format!("127.0.0.1:{}", guard.socks_port);
+            phase.store(5, std::sync::atomic::Ordering::Relaxed);
             let stream = socks_connect_with_retry(proxy.as_str(), &args.host, args.port)
                 .await
                 .map_err(|e| SshError::Other(format!("socks connect: {e}")))?;
+            phase.store(6, std::sync::atomic::Ordering::Relaxed);
             let session =
                 observed_handshake(config, stream.into_inner(), handler, "openconnect-socks").await?;
             Ok::<_, SshError>((session, crate::vpn::TransportHold::Corp(guard)))
         } else if let Some(node) = &args.vpn {
             let socks_port = free_local_port()?;
-            let child = crate::vpn::spawn_xray(node, socks_port)
+            phase.store(3, std::sync::atomic::Ordering::Relaxed);
+            let mut child = crate::vpn::spawn_xray(node, socks_port)
                 .map_err(|e| SshError::Other(format!("xray spawn: {e}")))?;
-            wait_socks_ready(socks_port).await?;
+            phase.store(4, std::sync::atomic::Ordering::Relaxed);
+            // Fail fast when the sidecar exits; a dead proxy must not become a
+            // misleading generic SSH timeout. Child is still killed on drop.
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Err(SshError::Other(format!("VPN xray exited before SOCKS readiness: {status}")));
+                }
+                if tokio::net::TcpStream::connect(("127.0.0.1", socks_port)).await.is_ok() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             let proxy = format!("127.0.0.1:{socks_port}");
+            phase.store(5, std::sync::atomic::Ordering::Relaxed);
             let stream = socks_connect_with_retry(proxy.as_str(), &args.host, args.port)
                 .await
                 .map_err(|e| SshError::Other(format!("socks connect: {e}")))?;
+            phase.store(6, std::sync::atomic::Ordering::Relaxed);
             let session =
                 observed_handshake(config, stream.into_inner(), handler, "xray-socks").await?;
             Ok::<_, SshError>((session, crate::vpn::TransportHold::Xray(child)))
         } else {
             let addr = format!("{}:{}", args.host, args.port);
+            phase.store(7, std::sync::atomic::Ordering::Relaxed);
             let session = observed_direct_connect(config, addr.as_str(), handler, "direct").await?;
             Ok((session, crate::vpn::TransportHold::None))
         }
@@ -1060,8 +1097,8 @@ pub async fn ssh_connect(
         }
         Err(_) => {
             return Err(SshError::Other(format!(
-                "connection timed out after {}s",
-                timeout.as_secs()
+                "connection timed out after {}s (route={route}, stage={}, target={}:{})",
+                timeout.as_secs(), phases[phase.load(std::sync::atomic::Ordering::Relaxed)], args.host, args.port
             )))
         }
     };

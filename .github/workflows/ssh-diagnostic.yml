@@ -3,7 +3,7 @@ name: SSH transport diagnostic (Windows)
 on:
   workflow_dispatch: {}
   push:
-    branches: [fix/ssh-banner-probe]
+    branches: [fix/ssh-banner-probe, fix/kz-vpn-connect]
 
 permissions:
   contents: read
@@ -35,6 +35,8 @@ jobs:
       - name: Install frontend dependencies
         working-directory: desktop
         run: npm ci
+      - name: Test VPN exit selection
+        run: node tests/test_vpn_exit.mjs
       - name: Fetch Windows sidecar
         shell: pwsh
         run: |
@@ -44,6 +46,9 @@ jobs:
           Copy-Item xray_tmp/xray.exe desktop/src-tauri/binaries/xray-x86_64-pc-windows-msvc.exe
           Remove-Item xray.zip
           Remove-Item xray_tmp -Recurse
+      - name: Test protected transport diagnostics
+        working-directory: desktop
+        run: cargo test --manifest-path src-tauri/Cargo.toml sshlog::tests -- --test-threads=1
       - name: Build diagnostic installer (no release or updater publication)
         working-directory: desktop
         env:

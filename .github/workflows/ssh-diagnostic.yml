@@ -46,6 +46,9 @@ jobs:
           Copy-Item xray_tmp/xray.exe desktop/src-tauri/binaries/xray-x86_64-pc-windows-msvc.exe
           Remove-Item xray.zip
           Remove-Item xray_tmp -Recurse
+      - name: Build frontend for native test context
+        working-directory: desktop
+        run: npm run build
       - name: Test protected transport diagnostics
         working-directory: desktop
         run: cargo test --manifest-path src-tauri/Cargo.toml sshlog::tests -- --test-threads=1

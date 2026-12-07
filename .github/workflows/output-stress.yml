@@ -1,0 +1,178 @@
+name: SSH output resilience
+on:
+  push:
+    branches: [fix/ssh-output-backpressure]
+  workflow_dispatch:
+    inputs:
+      checks:
+        type: choice
+        options: [all, transport, frontend, native-gui, application]
+        default: all
+      native_os:
+        type: choice
+        options: [both, linux, windows]
+        default: both
+      native_run:
+        description: Optional same-source owned native tools artifact run
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+jobs:
+  application:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'application'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run build
+        working-directory: desktop
+      - name: Bounded queue unit tests
+        shell: bash
+        run: |
+          rustc --edition 2021 --test desktop/src-tauri/src/terminal_output.rs -o output-tests.exe
+          ./output-tests.exe
+      - name: Prepare required build-time sidecar name, not executable
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/binaries
+          if [ '${{ runner.os }}' = 'Windows' ]; then target=x86_64-pc-windows-msvc.exe; else target=x86_64-unknown-linux-gnu; fi
+          printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-$target
+      - name: Compile real application library
+        run: cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml --lib
+      - name: Real recording queue overload and isolation tests
+        run: python tests/run_history_output_checks.py
+  frontend:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'frontend'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: desktop
+      - run: python3 -m pip install playwright
+      - run: python3 -m playwright install --with-deps chromium
+      - name: Bounded actual xterm GUI stress
+        run: timeout --kill-after=20s 180s python3 tests/output_frontend_stress.py > frontend-stress.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: output-frontend-stress
+          path: frontend-stress.json
+
+  transport:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'transport'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Real loopback SSH flood and independent controls
+        run: |
+          cp desktop/src-tauri/Cargo.lock tests/ssh_output_harness/Cargo.lock
+          timeout --kill-after=5s 900s cargo test --manifest-path tests/ssh_output_harness/Cargo.toml -- --nocapture
+  native-gui:
+    if: github.event_name == 'push' || inputs.checks == 'all' || inputs.checks == 'native-gui'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.native_os == 'linux' && '["ubuntu-24.04"]' || inputs.native_os == 'windows' && '["windows-latest"]' || '["ubuntu-24.04","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.native_run == ''
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config webkit2gtk-driver xvfb openbox
+      - run: npm ci && npm run build
+        working-directory: desktop
+      - name: Compile disposable test app, never run dummy sidecar
+        if: inputs.native_run == ''
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/binaries
+          if [ '${{ runner.os }}' = 'Windows' ]; then target=x86_64-pc-windows-msvc.exe; else target=x86_64-unknown-linux-gnu; fi
+          printf 'compile-only fixture; never executed' > desktop/src-tauri/binaries/xray-$target
+          cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --bin nexussh
+          cargo install tauri-driver --locked
+      - name: Package owned tools for same-source test reuse
+        if: inputs.native_run == ''
+        run: python tests/native_tools.py package
+      - uses: actions/upload-artifact@v4
+        if: inputs.native_run == ''
+        with:
+          name: owned-native-tools-${{ matrix.os }}
+          include-hidden-files: true
+          path: .native-owned/
+          retention-days: 3
+      - uses: actions/download-artifact@v4
+        if: inputs.native_run != ''
+        with:
+          name: owned-native-tools-${{ matrix.os }}
+          include-hidden-files: true
+          path: .native-owned/
+          run-id: ${{ inputs.native_run }}
+          github-token: ${{ github.token }}
+      - name: Verify native source and binary hashes, use only owned tools
+        shell: bash
+        run: |
+          python tests/native_tools.py verify
+          echo "$GITHUB_WORKSPACE/.native-owned" >> "$GITHUB_PATH"
+      - name: Match Windows WebView2 driver without modifying the runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $wv = Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' | Sort-Object {[version]$_.VersionInfo.ProductVersion} -Descending | Select-Object -First 1
+          if (!$wv) { throw 'Installed WebView2 runtime not found' }
+          $version = $wv.VersionInfo.ProductVersion
+          $target = Join-Path $env:RUNNER_TEMP 'owned-edge-driver'
+          New-Item -ItemType Directory -Force $target | Out-Null
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile "$target/driver.zip"
+          Expand-Archive "$target/driver.zip" -DestinationPath $target
+          $target | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: python -m pip install selenium paramiko psutil
+      - name: Real native application and local SSH fixture
+        if: runner.os == 'Linux'
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a bash -c 'openbox >/dev/null 2>&1 & timeout --kill-after=20s 120s python3 tests/output_native_gui.py > native-output.json'
+      - name: Real Windows native application and local SSH fixture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process python -ArgumentList @('tests/output_native_gui.py') -RedirectStandardOutput 'native-output.json' -RedirectStandardError 'native-errors.log' -PassThru -NoNewWindow
+          if (!$p.WaitForExit(120000)) { taskkill /PID $p.Id /T /F; throw 'Owned native test exceeded deadline' }
+          if ($p.ExitCode -ne 0) { Get-Content native-errors.log; throw 'Native Windows acceptance failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: output-native-gui-${{ matrix.os }}
+          path: |
+            native-output.json
+            native-output-receipt.json
+            native-errors.log
+            native-driver.log
+            native-vite.log
+            native-app.log

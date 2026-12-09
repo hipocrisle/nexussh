@@ -215,6 +215,7 @@ const ru = {
     result: "Подтянуто {{pulled}}, отправлено {{pushed}}, конфликтов {{conflicts}}.",
     syncing: "Синхронизация…",
     sync_now: "Синхронизировать сейчас",
+    session_expired: "Сессия истекла — войдите в аккаунт снова.",
     open_settings: "Настройки аккаунта",
     close: "Закрыть",
   },
@@ -857,6 +858,7 @@ const ru = {
       password_ph_confirm: "повторите пароль",
       unified_password_note: "Это ваш ПАРОЛЬ СИНХРОНИЗАЦИИ — отдельный, одинаковый на всех устройствах (НЕ пароль локального vault). Им ваши данные синхронизации шифруются E2E. На каждом устройстве свой пароль vault, а пароль синхры — общий.",
       vault_locked: "Сначала разблокируйте vault, затем повторите — ключ синхры хранится внутри него.",
+      session_expired: "Сессия синхронизации истекла — войдите в аккаунт снова.",
       // totp on login
       totp_code: "Код 2FA",
       // recovery key (register)
@@ -1552,6 +1554,7 @@ const en = {
     result: "Pulled {{pulled}}, pushed {{pushed}}, conflicts {{conflicts}}.",
     syncing: "Syncing…",
     sync_now: "Sync now",
+    session_expired: "Session expired — please sign in again.",
     open_settings: "Account settings",
     close: "Close",
   },
@@ -2194,6 +2197,7 @@ const en = {
       password_ph_confirm: "confirm password",
       unified_password_note: "This is your SYNC password — a separate credential you use on every device (NOT your local vault password). It encrypts your sync data end-to-end. Use the same sync password on all your devices; each device keeps its own vault password.",
       vault_locked: "Unlock your vault first, then retry — the sync key is stored inside it.",
+      session_expired: "Sync session expired — please sign in again.",
       // totp on login
       totp_code: "2FA code",
       // recovery key (register)

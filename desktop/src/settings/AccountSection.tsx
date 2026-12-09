@@ -50,6 +50,7 @@ import {
   accountTotpVerify,
   accountTotpDisable,
   accountSyncNow,
+  isAccountNotLoggedInError,
   TOTP_REQUIRED_ERROR,
   type AccountStatus,
   type SyncReport,
@@ -1193,7 +1194,12 @@ function SyncControl({
       setReport(r);
       onSynced();
     } catch (e) {
-      setError(isVaultLockedError(e) ? tr("settings.account.vault_locked") : String(e));
+      if (isAccountNotLoggedInError(e)) {
+        setError(tr("settings.account.session_expired"));
+        onSynced();
+      } else {
+        setError(isVaultLockedError(e) ? tr("settings.account.vault_locked") : String(e));
+      }
     } finally {
       setBusy(false);
     }

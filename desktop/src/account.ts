@@ -141,6 +141,11 @@ export async function accountTotpDisable(code: string): Promise<void> {
   await invoke("account_totp_disable", { code });
 }
 
+export function isAccountNotLoggedInError(e: unknown): boolean {
+  const s = String(e).toLowerCase();
+  return s.includes("not logged in") || s.includes("account_login");
+}
+
 /** Run a full sync now (pull-then-push, last-writer-wins). Requires logged in +
  *  vault unlocked. */
 export async function accountSyncNow(): Promise<SyncReport> {

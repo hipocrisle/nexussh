@@ -5,7 +5,13 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Cloud, CloudOff, RefreshCw, Loader2, Check, Settings as SettingsIcon } from "lucide-react";
-import { accountStatus, accountSyncNow, AccountStatus, SyncReport } from "./account";
+import {
+  accountStatus,
+  accountSyncNow,
+  isAccountNotLoggedInError,
+  AccountStatus,
+  SyncReport,
+} from "./account";
 import { useBackdropClose } from "./useBackdropClose";
 
 interface Props {
@@ -39,7 +45,12 @@ export function SyncPanel({ onClose, onOpenSettings }: Props) {
       setReport(await accountSyncNow());
       await refresh();
     } catch (e) {
-      setError(String(e));
+      if (isAccountNotLoggedInError(e)) {
+        await refresh();
+        setError(t("sync.session_expired"));
+      } else {
+        setError(String(e));
+      }
     } finally {
       setBusy(false);
     }

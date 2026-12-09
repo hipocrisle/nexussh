@@ -102,7 +102,7 @@ type PwState = {
 export function SmartKeyBar({ onSend, visible }: Props) {
   const { t } = useTranslation();
   const [mods, setMods] = useState<Set<Mod>>(new Set());
-  const [panel, setPanel] = useState<null | "fn" | "more" | "pw" | "snip">(null);
+  const [panel, setPanel] = useState<null | "fn" | "more" | "pw" | "snip" | "scroll">(null);
   const [pw, setPw] = useState<PwState>({ status: "idle", items: [] });
   const [snips, setSnips] = useState<Snippet[]>([]);
   const [cats, setCats] = useState<string[]>([]);
@@ -371,6 +371,34 @@ export function SmartKeyBar({ onSend, visible }: Props) {
         </div>
       )}
 
+      {/* Scroll & agent-transcript panel — PgUp/PgDn + quick entry into
+          tmux copy-mode, Claude Code transcript (Ctrl+O), Antigravity
+          transcript (Esc Esc), and quick exit (q). */}
+      {panel === "scroll" && (
+        <div className="flex gap-1.5 px-2 py-2 border-b border-nx-border">
+          <Key label="PgUp" repeat title={t("smartkey.pgup")} onTap={() => emitRaw("\x1b[5~")} />
+          <Key label="PgDn" repeat title={t("smartkey.pgdn")} onTap={() => emitRaw("\x1b[6~")} />
+          <Key label="TM" title={t("smartkey.tmux_scroll")} onTap={() => emitRaw("\x02[")} />
+          <Key label="CC" title={t("smartkey.cc_transcript")} onTap={() => emitRaw("\x0f")} />
+          <Key
+            label="AG"
+            title={t("smartkey.ag_transcript")}
+            onTap={() => {
+              emitRaw(ESC);
+              window.setTimeout(() => onSend(ESC), 80);
+            }}
+          />
+          <Key
+            label="q"
+            title={t("smartkey.scroll_exit")}
+            onTap={() => {
+              onSend("q");
+              setPanel(null);
+            }}
+          />
+        </div>
+      )}
+
       {/* Row 1 — Esc, modifiers, panels, keyboard toggle. */}
       <div className="flex gap-1.5 px-2 pt-1.5">
         <Key label="Esc" onTap={() => emitRaw(ESC)} />
@@ -388,9 +416,10 @@ export function SmartKeyBar({ onSend, visible }: Props) {
           onTap={() => setPanel((p) => (p === "snip" ? null : "snip"))}
         />
         <Key
-          label="CC"
-          title={t("smartkey.cc_transcript")}
-          onTap={() => emitRaw("\x0f")}
+          label="⇕"
+          armed={panel === "scroll"}
+          title={t("smartkey.scroll_panel")}
+          onTap={() => setPanel((p) => (p === "scroll" ? null : "scroll"))}
         />
         <Key
           label="Fn"

@@ -364,19 +364,21 @@ export function TerminalView({
     }
 
     // Wheel scroll — CAPTURE phase listener so we run BEFORE xterm's own
-    // wheel handler. In main buffer we scroll the viewport directly. In
-    // alt-screen mode (Claude Code, vim, htop, less) xterm's default would
-    // translate wheel into ESC[OA/B and send to the PTY, which makes the
-    // remote app think the user is hitting arrow keys — input cursors move,
-    // shell history scrolls, etc. That's confusing; we kill the event there.
+    // wheel handler. When the remote app or tmux explicitly enabled mouse
+    // tracking (CSI ?1000/?1002/?1003/?1006 h), let the event reach xterm.js
+    // so it encodes and forwards real mouse wheel events to the PTY.
+    // Otherwise, in main buffer we scroll the viewport directly, and in
+    // alt-screen mode (vim, htop, less, codex without mouse reporting) we
+    // suppress wheel events so xterm doesn't synthesize ESC[OA/B arrows.
     const viewport = containerRef.current.querySelector(
       ".xterm-viewport",
     ) as HTMLElement | null;
     const wheelHandler = (ev: WheelEvent) => {
+      if (term.modes.mouseTrackingMode !== "none") return;
       ev.preventDefault();
       ev.stopPropagation();
       const altBuf = term.buffer.active.type === "alternate";
-      if (altBuf) return; // alt-screen has no scrollback; do NOT forward
+      if (altBuf) return; // alt-screen without mouse tracking: do NOT forward
       if (viewport) viewport.scrollTop += ev.deltaY;
     };
     containerRef.current.addEventListener("wheel", wheelHandler, {
@@ -548,28 +550,69 @@ export function TerminalView({
       const y = t.clientY;
       const dy = lastTouchY - y; // finger up → dy>0 → scroll content downward
       lastTouchY = y;
-      // Alt-screen: swipe → arrows. Main buffer: let xterm scroll natively (we
-      // don't touch it — no preventDefault, so xterm's own touch-scroll runs).
+      // Alt-screen: if the remote app/tmux enabled mouse tracking, synthesize
+      // real wheel events on .xterm-screen so xterm encodes them in the active
+      // mouse protocol (SGR/VT200/X10); otherwise send arrow keys. Main buffer:
+      // let xterm scroll natively (no preventDefault).
       if (term.buffer.active.type === "alternate") {
         touchAccum += dy;
-        const app = (term.modes as { applicationCursorKeysMode?: boolean })
-          ?.applicationCursorKeysMode;
-        const up = app ? "\x1bOA" : "\x1b[A";
-        const down = app ? "\x1bOB" : "\x1b[B";
-        let moved = false;
-        while (touchAccum >= TOUCH_ROW_PX) {
-          touchAccum -= TOUCH_ROW_PX;
-          moved = true;
-          sshSend(sessionId, new TextEncoder().encode(down)).catch(() => {});
-        }
-        while (touchAccum <= -TOUCH_ROW_PX) {
-          touchAccum += TOUCH_ROW_PX;
-          moved = true;
-          sshSend(sessionId, new TextEncoder().encode(up)).catch(() => {});
-        }
-        if (moved) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        const mouseOn = term.modes.mouseTrackingMode !== "none";
+        const scrEl = mouseOn
+          ? (containerRef.current?.querySelector(".xterm-screen") as HTMLElement | null)
+          : null;
+        if (mouseOn && scrEl) {
+          const TOUCH_WHEEL_PX = 24;
+          let moved = false;
+          while (touchAccum >= TOUCH_WHEEL_PX) {
+            touchAccum -= TOUCH_WHEEL_PX;
+            moved = true;
+            scrEl.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: 100,
+                clientX: t.clientX,
+                clientY: t.clientY,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          }
+          while (touchAccum <= -TOUCH_WHEEL_PX) {
+            touchAccum += TOUCH_WHEEL_PX;
+            moved = true;
+            scrEl.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: -100,
+                clientX: t.clientX,
+                clientY: t.clientY,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          }
+          if (moved) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        } else {
+          const app = (term.modes as { applicationCursorKeysMode?: boolean })
+            ?.applicationCursorKeysMode;
+          const up = app ? "\x1bOA" : "\x1b[A";
+          const down = app ? "\x1bOB" : "\x1b[B";
+          let moved = false;
+          while (touchAccum >= TOUCH_ROW_PX) {
+            touchAccum -= TOUCH_ROW_PX;
+            moved = true;
+            sshSend(sessionId, new TextEncoder().encode(down)).catch(() => {});
+          }
+          while (touchAccum <= -TOUCH_ROW_PX) {
+            touchAccum += TOUCH_ROW_PX;
+            moved = true;
+            sshSend(sessionId, new TextEncoder().encode(up)).catch(() => {});
+          }
+          if (moved) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
         }
       }
     };

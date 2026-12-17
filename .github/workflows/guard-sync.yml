@@ -1,0 +1,36 @@
+name: Sync server dependency maintenance
+on:
+  push:
+    branches: ['guard/nexussh-sync-20261217']
+permissions:
+  contents: read
+jobs:
+  sync-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: sync-server
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test and build only sync-server
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          rustc --version --verbose > dist/rustc.txt
+          cargo test --release --locked --target x86_64-unknown-linux-gnu
+          cargo build --release --locked --target x86_64-unknown-linux-gnu --bin nexussh-sync-server
+          cp target/x86_64-unknown-linux-gnu/release/nexussh-sync-server dist/
+          cargo tree --locked --edges normal --target x86_64-unknown-linux-gnu --prefix none --format '{p}' --no-dedupe | LC_ALL=C sort -u > dist/tree.txt
+          cp Cargo.lock dist/
+          cd dist
+          sha256sum nexussh-sync-server tree.txt Cargo.lock rustc.txt | tee SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: nexussh-sync-server-linux
+          path: sync-server/dist/
+          if-no-files-found: error
+          retention-days: 7
